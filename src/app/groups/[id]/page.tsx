@@ -94,7 +94,7 @@ export default function GroupPage() {
               نمودار روند گروه
             </CardTitle>
             <GSCChart
-n              pages={pages}
+              pages={pages}
               today={today}
               annotations={anns}
               showAnnotations={showAnn}
