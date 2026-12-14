@@ -72,12 +72,14 @@ export type AnnotationCategory =
   | 'google'     // آپدیت گوگل
   | 'uiux'       // تغییر UI/UX
   | 'wpauto'     // ثبت خودکار توسط وردپرس
-  | 'task';      // ثبت خودکار تسک (تأیید نتیجه)
+  | 'task'       // ثبت خودکار تسک (تأیید نتیجه)
+  | 'other';     // سایر — فعالیت دلخواه کاربر (توضیح آزاد)
 
 export type Annotation = {
   id: string;
-  scope: 'site' | 'page';
+  scope: 'site' | 'page' | 'group';
   pageUrl?: string;
+  groupId?: string; // وقتی scope=group — حاشیه‌نویسی روی کل یک گروه
   date: string; // ISO
   category: AnnotationCategory;
   note: string;
@@ -268,6 +270,7 @@ export const CATEGORY_LABEL: Record<AnnotationCategory, string> = {
   uiux: 'تغییر UI/UX',
   wpauto: 'خودکار (وردپرس)',
   task: 'خودکار (تسک)',
+  other: 'سایر',
 };
 
 export const CATEGORY_COLOR: Record<AnnotationCategory, string> = {
@@ -279,6 +282,7 @@ export const CATEGORY_COLOR: Record<AnnotationCategory, string> = {
   uiux: '#db2777',
   wpauto: '#0d9488',
   task: '#d97706',
+  other: '#5d4037',
 };
 
 export const SMART_META: Record<SmartType, { name: string; desc: string; color: string }> = {

@@ -232,7 +232,7 @@ export type EffectReport = {
   concurrent: Annotation[];
   minVolumeOk: boolean;   // Σclicks_before ≥ حد
   coverageOk: boolean;    // ≥۸۰٪ روزهای پنجره داده دارند
-  scope: 'page' | 'site';
+  scope: 'page' | 'site' | 'group';
 };
 
 // متریک اصلی هر دسته (§۳.۳):
@@ -246,6 +246,7 @@ const CATEGORY_PRIMARY: Record<AnnotationCategory, { metric: EffectMetric; label
   uiux: { metric: 'clicks', label: 'کلیک' },
   wpauto: { metric: 'clicks', label: 'کلیک' },
   task: { metric: 'clicks', label: 'کلیک' },
+  other: { metric: 'clicks', label: 'کلیک' },
 };
 
 function stdDev(xs: number[]): number {
@@ -281,23 +282,28 @@ export function effectReport(
   const url = annotation.pageUrl;
   const page = scope === 'page' && url ? pages.find((p) => p.url === url) : null;
   if (scope === 'page' && !page) return null;
+  const group = scope === 'group' && annotation.groupId
+    ? (opts.groups ?? []).find((g) => g.id === annotation.groupId) ?? null
+    : null;
+  if (scope === 'group' && !group) return null;
 
   // پنجره‌ها (§۳.۳): Before=[T−N, T−1]، After=[T+1+skip, T+N+skip]؛ روز T حذف می‌شود
   const beforeWin: [string, string] = [addDays(T, -n), T];
   const afterWin: [string, string] = [addDays(T, 1 + skip), addDays(T, n + skip + 1)];
   const inWindow = (d: string) => d >= beforeWin[0] && d <= addDays(T, n + skip);
 
-  const treated: Page[] = scope === 'page' ? [page!] : pages;
+  const treated: Page[] = scope === 'page' ? [page!] : scope === 'group' ? groupPagesOf(pages, group!) : pages;
+  const treatedUrls = new Set(treated.map((p) => p.url));
   const before = aggregate(treated, beforeWin[0], beforeWin[1]);
   const after = aggregate(treated, afterWin[0], afterWin[1]);
+
+  // صفحاتی که در بازه [T−N, T+N+skip] Annotation دارند، از کنترل حذف می‌شوند
+  const contaminated = (p: Page) =>
+    annotations.some((x) => x.id !== annotation.id && x.scope === 'page' && x.pageUrl === p.url && inWindow(x.date));
 
   // ---------- گام ۲: انتخاب گروه کنترل ----------
   let control: EffectControl | null = null;
   if (scope === 'page' && page) {
-    // صفحاتی که در بازه [T−N, T+N+skip] Annotation دارند، از کنترل حذف می‌شوند
-    const contaminated = (p: Page) =>
-      annotations.some((x) => x.id !== annotation.id && x.scope === 'page' && x.pageUrl === p.url && inWindow(x.date));
-
     let cPages: Page[] = [];
     let label = '';
     let kind: EffectControl['kind'] = 'group';
@@ -350,6 +356,18 @@ export function effectReport(
     }
   }
   // اگر Annotation سایت-محور است، کنترل داخلی وجود ندارد (§۳.۳)
+  // اگر گروه-محور است: کنترل = بقیه سایت (منهای اعضای گروه و صفحات آلوده)
+  if (scope === 'group' && group) {
+    const fallback = pages.filter((p) => !treatedUrls.has(p.url) && !contaminated(p));
+    if (fallback.length > 0) {
+      control = {
+        label: 'بقیه سایت', pages: fallback.length, kind: 'site-fallback',
+        before: aggregate(fallback, beforeWin[0], beforeWin[1]),
+        after: aggregate(fallback, afterWin[0], afterWin[1]),
+        delta: 0,
+      };
+    }
+  }
 
   if (control) {
     control.delta = control.before.clicks > 0
@@ -403,6 +421,11 @@ export function effectReport(
     if (x.includeInImpact === false || x.isMinor) return false;
     if (!inWindow(x.date)) return false;
     if (x.scope === 'site') return true;
+    if (scope === 'group' && group) {
+      // حاشیه‌نویسی صفحه‌ای روی اعضای همین گروه یا حاشیه‌نویسی همین گروه = هم‌زمان
+      if (x.scope === 'group') return x.groupId === group.id;
+      return x.pageUrl != null && treatedUrls.has(x.pageUrl);
+    }
     if (scope === 'page' && url) {
       if (x.pageUrl === url) return true;
       return (opts.groups ?? []).some((g) =>
@@ -443,8 +466,8 @@ export function effectReport(
       const [os, oe] = wins[k + 1];   // قدیمی‌تر
       const tOld = aggregate(treated, os, oe);
       const tNew = aggregate(treated, ns, ne);
-      const cOldP = cPagesFor(control, pages, url, scope, annotations, opts.groups ?? [], os, oe);
-      const cNewP = cPagesFor(control, pages, url, scope, annotations, opts.groups ?? [], ns, ne);
+      const cOldP = cPagesFor(control, pages, url, scope, annotations, opts.groups ?? [], os, oe, treatedUrls);
+      const cNewP = cPagesFor(control, pages, url, scope, annotations, opts.groups ?? [], ns, ne, treatedUrls);
       const cOld = cOldP.length ? aggregate(cOldP, os, oe) : null;
       const cNew = cNewP.length ? aggregate(cNewP, ns, ne) : null;
       const l = relLiftPair(tOld, tNew, cOld, cNew);
@@ -507,12 +530,20 @@ function cPagesFor(
   control: EffectControl | null,
   pages: Page[],
   url: string | undefined,
-  scope: 'page' | 'site',
+  scope: 'page' | 'site' | 'group',
   annotations: Annotation[],
   groups: Group[],
-  ws: string, we: string
+  ws: string, we: string,
+  treatedUrls?: Set<string>
 ): Page[] {
-  if (!control || scope !== 'page') return [];
+  if (!control) return [];
+  if (scope === 'group') {
+    // برای محاسبه نویز تاریخی: همان کنترل «بقیه سایت» در پنجره تاریخی
+    const excl = treatedUrls ?? new Set<string>();
+    return pages.filter((p) =>
+      !excl.has(p.url) && !annotations.some((x) => x.scope === 'page' && x.pageUrl === p.url && inRange(x.date, ws, we)));
+  }
+  if (scope !== 'page') return [];
   if (control.kind === 'site-fallback') {
     return pages.filter((p) =>
       p.url !== url && !annotations.some((x) => x.scope === 'page' && x.pageUrl === p.url && inRange(x.date, ws, we)));
