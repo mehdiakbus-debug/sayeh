@@ -3,26 +3,29 @@
 import React, { useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowDown, ArrowUp, ChevronRight, Info, Plus, Swords, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronRight, Info, PenLine, Pencil, Swords, Trash2 } from 'lucide-react';
 import { useApp, useProject } from '@/lib/store';
 import { SMART_META } from '@/lib/types';
-import type { Group, SmartType } from '@/lib/types';
-import { aggregate, pageAgg, pageMovers, topQueries, faNum, faPct, windowPair, addDays, faDate, dataEnd, deltaView, posDeltaView } from '@/lib/calc';
+import type { Annotation, Group, SmartType } from '@/lib/types';
+import { aggregate, pageAgg, pageMovers, faNum, faPct, windowPair, addDays, faDate, dataEnd, deltaView, posDeltaView } from '@/lib/calc';
 import { groupPages, smartMembers, cannibalization, moversOf, smartDetail } from '@/lib/smart';
-import { GSCChart } from '@/components/charts';
+import { GscPerformance } from '@/components/gsc-performance';
 import { Badge, Btn, Card, CardTitle, DeltaV, Loader, PageHeader, TableShell, Td, Th, Tr, cx } from '@/components/ui';
 import { PageDrawer } from '@/components/page-drawer';
 import { CreateTaskModal } from '@/components/task';
+import { AnnotationForm, EffectModal, AnnotationIconLegend } from '@/components/annotation';
+import { GroupFormModal } from '@/components/group-form';
 
 export default function GroupPage() {
   const { state, today } = useApp();
   const project = useProject();
   const params = useParams<{ id: string }>();
   const id = params?.id as string;
-  const [showAnn, setShowAnn] = useState(true);
-  const [showMA, setShowMA] = useState(true); // §۱.۲: میانگین متحرک ۷ روزه — پیش‌فرض روشن
   const [drawerUrl, setDrawerUrl] = useState<string | null>(null);
   const [taskCtx, setTaskCtx] = useState<{ pageUrl: string | null; title?: string; queries?: string[] | null } | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+  const [annForm, setAnnForm] = useState(false);
+  const [effectAnn, setEffectAnn] = useState<Annotation | null>(null);
 
   const period = state?.period ?? 28;
   const E = dataEnd(today);
@@ -47,7 +50,11 @@ export default function GroupPage() {
 
   const name = smartType ? SMART_META[smartType].name : group!.name;
   const color = smartType ? SMART_META[smartType].color : group!.color ?? '#2563eb';
-  const anns = project.annotations.filter((a) => a.scope === 'site' || (a.pageUrl && pages.some((p) => p.url === a.pageUrl)));
+  // §۱.۲ + حاشیه‌نویسی گروه: سایت + صفحات عضو + خود گروه
+  const anns = project.annotations.filter((a) =>
+    a.scope === 'site' ||
+    (a.scope === 'page' && a.pageUrl != null && pages.some((p) => p.url === a.pageUrl)) ||
+    (a.scope === 'group' && !smartType && a.groupId === group!.id));
   // §۱.۲: «صفحات فعال» (≥۱ ایمپرشن در بازه) و کل اعضا هر دو نمایش داده شوند
   const activePages = pages.filter((p) => pageAgg(p, cur[0], cur[1]).impressions >= 1).length;
 
@@ -66,7 +73,19 @@ export default function GroupPage() {
             <span className="text-[11px] text-slate-400">داده تا {faDate(E)}</span>
           </span>
         }
-        actions={<Link href="/groups" className="flex items-center gap-1 text-xs font-bold text-emerald-700 hover:text-emerald-800"><ChevronRight className="h-3.5 w-3.5" /> همه گروه‌ها</Link>}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {!isSmart && group && (
+              <>
+                {/* §۱۲: ویرایش کامل گروه — دقیقاً مثل ساخت گروه جدید */}
+                <Btn size="sm" onClick={() => setEditOpen(true)}><Pencil className="h-3.5 w-3.5" /> ویرایش گروه</Btn>
+                {/* §۹: حاشیه‌نویسی روی کل گروه */}
+                <Btn size="sm" variant="soft" onClick={() => setAnnForm(true)}><PenLine className="h-3.5 w-3.5" /> حاشیه‌نویسی گروه</Btn>
+              </>
+            )}
+            <Link href="/groups" className="flex items-center gap-1 text-xs font-bold text-emerald-700 hover:text-emerald-800"><ChevronRight className="h-3.5 w-3.5" /> همه گروه‌ها</Link>
+          </div>
+        }
       />
 
       {smartType && (
@@ -91,77 +110,37 @@ export default function GroupPage() {
             <KpiRow pages={pages} cur={cur} prev={prev} />
           </div>
 
-          {/* chart — §۱.۲: روزانه با میانگین متحرک ۷روزه (پیش‌فرض روشن) و لایه Annotation */}
-          <Card className="mt-4">
-            <CardTitle
-              sub="۹۰ روز اخیر — مطابق Search Console؛ میانگین متحرک ۷روزه کلیک خط‌چین"
-              action={
-                <div className="flex items-center gap-3">
-                  <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-500" title="میانگین متحرک ۷ روزه — خنثی‌کننده نوسان روز هفته">
-                    <input type="checkbox" checked={showMA} onChange={(e) => setShowMA(e.target.checked)} className="accent-slate-600" />
-                    میانگین ۷روزه
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-500">
-                    <input type="checkbox" checked={showAnn} onChange={(e) => setShowAnn(e.target.checked)} className="accent-emerald-600" />
-                    حاشیه‌نویسی‌ها
-                  </label>
-                </div>
-              }
-            >
-              نمودار روند گروه
-            </CardTitle>
-            <GSCChart
+          {/* GSC Performance — همان تجربه سرچ کنسول صفحه خلاصه امروز:
+              نمودار + تب‌ها + جدول نتایج زیر نمودار (نمایش بیشتر ۷→۱۰۰ + صفحه‌بندی ۱۰۰تایی) */}
+          <div className="mt-4">
+            <GscPerformance
               pages={pages}
               today={E}
+              lastSync={project.gsc.lastSync}
               annotations={anns}
-              showAnnotations={showAnn}
-              showMA={showMA}
-              onAnnotationClick={() => { /* گروه: گزارش اثر از طریق صفحه */ }}
-              height={280}
+              onAnnotationClick={setEffectAnn}
             />
-          </Card>
-
-          <div className="mt-4 grid gap-4 lg:grid-cols-2">
-            {/* winners / losers — §۱.۲: قدر مطلق Δclicks با محافظ حجم */}
-            <Card>
-              <CardTitle sub="بزرگ‌ترین |Δclicks| — به شرط max(prev,cur) ≥ ۱۰ کلیک (قدر مطلق، نه درصد)">برنده‌ها و بازنده‌های گروه</CardTitle>
-              <WinnersLosers project={project} pages={pages} today={today} onOpen={setDrawerUrl} />
-            </Card>
-
-            {/* top queries */}
-            <Card>
-              <CardTitle sub="جمع کوئری‌های اعضای گروه (۲۸ روز اخیر)">برترین کوئری‌های گروه</CardTitle>
-              <TableShell>
-                <thead className="bg-slate-50/60">
-                  <tr>
-                    <Th>کوئری</Th>
-                    <Th>کلیک</Th>
-                    <Th>ایمپرشن</Th>
-                    <Th>پوزیشن</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {topQueries(pages, cur[0], cur[1], 8).map((q) => (
-                    <Tr key={q.q}>
-                      <Td className="font-semibold">
-                        {q.q}{q.money && <Badge tone="amber" className="ms-1">پولساز</Badge>}
-                      </Td>
-                      <Td className="font-bold tabular-nums">{faNum(q.clicks)}</Td>
-                      <Td className="tabular-nums">{faNum(q.impressions)}</Td>
-                      <Td className="tabular-nums font-bold">{faNum(q.position, 1)}</Td>
-                    </Tr>
-                  ))}
-                </tbody>
-              </TableShell>
-            </Card>
+            <div className="mt-3">
+              <AnnotationIconLegend />
+            </div>
           </div>
+
+          {/* winners / losers — §۱.۲: قدر مطلق Δclicks با محافظ حجم */}
+          <Card className="mt-4">
+            <CardTitle sub="بزرگ‌ترین |Δclicks| — به شرط max(prev,cur) ≥ ۱۰ کلیک (قدر مطلق، نه درصد)">برنده‌ها و بازنده‌های گروه</CardTitle>
+            <WinnersLosers project={project} pages={pages} today={today} onOpen={setDrawerUrl} />
+          </Card>
 
           {/* members table — با ستون «چرا این صفحه اینجاست؟» و «تخمین فرصت» برای گروه‌های هوشمند */}
           <Card className="mt-4">
             <CardTitle
-              sub={smartType ? 'محاسبه‌شده از روی داده‌ها — دلیل عضویت و تخمین فرصت هر صفحه' : 'صفحات عضو گروه'}
+              sub={smartType ? 'محاسبه‌شده از روی داده‌ها — دلیل عضویت و تخمین فرصت هر صفحه' : 'صفحات عضو گروه — برای افزودن/حذف یا تغییر نام، گروه را ویرایش کنید'}
               action={
-                group && group.kind === 'manual' && <Btn size="sm" variant="outline" onClick={() => setTaskCtx(null)}><Plus className="h-3.5 w-3.5" /> مدیریت اعضا از طریق ویرایش</Btn>
+                group && group.kind === 'manual'
+                  ? <Btn size="sm" variant="outline" onClick={() => setEditOpen(true)}><Pencil className="h-3.5 w-3.5" /> ویرایش اعضا</Btn>
+                  : group
+                    ? <Btn size="sm" variant="outline" onClick={() => setEditOpen(true)}><Pencil className="h-3.5 w-3.5" /> ویرایش گروه</Btn>
+                    : undefined
               }
             >
               اعضای گروه ({faNum(pages.length)} صفحه · {faNum(activePages)} فعال)
@@ -188,6 +167,9 @@ export default function GroupPage() {
         queries={taskCtx?.queries}
         source="smart"
       />
+      <GroupFormModal open={editOpen} onClose={() => setEditOpen(false)} editing={group ?? null} />
+      <AnnotationForm open={annForm} onClose={() => setAnnForm(false)} defaultGroupId={group?.id ?? null} />
+      <EffectModal ann={effectAnn} onClose={() => setEffectAnn(null)} />
     </div>
   );
 }

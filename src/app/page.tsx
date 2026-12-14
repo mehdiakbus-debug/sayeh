@@ -2,30 +2,26 @@
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, ArrowLeft, Bell, ChevronLeft, TrendingDown, TrendingUp } from 'lucide-react';
+import { ChevronLeft, Sparkles } from 'lucide-react';
 import { useApp, useProject } from '@/lib/store';
 import { SMART_META } from '@/lib/types';
-import type { Alert, Annotation, SmartType } from '@/lib/types';
+import type { Annotation, SmartType, Task } from '@/lib/types';
 import { aggregate, faDate, faNum, faPct, faWeekdayFmt, windowPair, dataEnd, deltaView, posDeltaView } from '@/lib/calc';
-import { groupPages, projectHealth, smartMembers, moversOf, cannibalization } from '@/lib/smart';
-import type { MoverItem, MoverReason } from '@/lib/smart';
+import { projectHealth, smartMembers, moversOf, cannibalization } from '@/lib/smart';
 import { GscPerformance } from '@/components/gsc-performance';
-import { Badge, Card, CardTitle, DeltaV, Loader, PageHeader, cx } from '@/components/ui';
+import { Card, CardTitle, DeltaV, Loader, PageHeader, cx } from '@/components/ui';
 import { AnnotationIconLegend, EffectModal } from '@/components/annotation';
 import { PageDrawer } from '@/components/page-drawer';
-import { PRIORITY_META } from '@/lib/types';
-
-const REASON_META: Record<MoverReason, { label: string; cls: string }> = {
-  annotation: { label: 'Annotation ۱۴ روز اخیر', cls: 'bg-blue-50 text-blue-700' },
-  alert: { label: 'Alert باز', cls: 'bg-rose-50 text-rose-700' },
-  new: { label: 'صفحه جدید', cls: 'bg-teal-50 text-teal-700' },
-};
+import { GroupsGrid } from '@/components/group-card';
+import { MoversSection, AlertsSection, TodayTasksSection } from '@/components/home-sections';
+import { TaskDetailModal } from '@/components/task';
 
 export default function Home() {
   const { state, today } = useApp();
   const project = useProject();
   const [drawerUrl, setDrawerUrl] = useState<string | null>(null);
   const [effectAnn, setEffectAnn] = useState<Annotation | null>(null);
+  const [openTask, setOpenTask] = useState<Task | null>(null);
 
   const period = state?.period ?? 28;
   // §۰.۳: همه بازه‌ها به E ختم می‌شوند (E = امروز منهای تأخیر داده GSC)
@@ -42,8 +38,8 @@ export default function Home() {
   if (!state || !project || !agg || !prevAgg || !movers) return <Loader />;
 
   const health = projectHealth(project, today);
-  const gainers = movers.gainers.slice(0, 3);
-  const losers = movers.losers.slice(0, 3);
+  const gainers = movers.gainers.slice(0, 5);
+  const losers = movers.losers.slice(0, 5);
   // §۲.۲: تسک‌های امروز — due_date ≤ today و status ≠ Done؛ مرتب‌سازی: عقب‌افتاده‌ها، سپس اولویت
   const todayTasks = project.tasks
     .filter((t) => (t.status === 'doing') || (t.status === 'todo' && t.due && t.due <= today))
@@ -55,6 +51,7 @@ export default function Home() {
     })
     .slice(0, 5);
   const activeAlerts = project.alerts.filter((a) => !a.dismissed);
+  const openTaskLive = openTask ? project.tasks.find((t) => t.id === openTask.id) ?? openTask : null;
 
   return (
     <div>
@@ -121,7 +118,7 @@ export default function Home() {
           pages={project.pages}
           today={E}
           lastSync={project.gsc.lastSync}
-          annotations={project.annotations}
+          annotations={project.annotations.filter((a) => a.scope !== 'group')}
           onAnnotationClick={setEffectAnn}
         />
         <div className="mt-3">
@@ -129,155 +126,64 @@ export default function Home() {
         </div>
       </div>
 
-      {/* groups status */}
-      <Card className="mt-4">
+      {/* بیشترین رشد کلیک / بیشترین افت کلیک — دو بخش جذاب، بالای گروه‌ها */}
+      <div className="mt-5 grid gap-4 lg:grid-cols-2">
+        <MoversSection
+          title="بیشترین رشد کلیک"
+          sub="قدر مطلق Δclicks (۲۸ روز اخیر در برابر قبلش) · شرط max(prev,cur) ≥ ۱۰ کلیک"
+          tone="emerald"
+          items={gainers}
+          onOpen={setDrawerUrl}
+        />
+        <MoversSection
+          title="بیشترین افت کلیک"
+          sub="قدر مطلق Δclicks (۲۸ روز اخیر در برابر قبلش) · شرط max(prev,cur) ≥ ۱۰ کلیک"
+          tone="rose"
+          items={losers}
+          onOpen={setDrawerUrl}
+        />
+      </div>
+
+      {/* وضعیت گروه‌ها — کارت‌های غنی ۳تایی؛ بیش از ۱۲ گروه با فید و نمایش بیشتر */}
+      <Card className="mt-5">
         <CardTitle
-          sub="هر گروه با یک فلش و درصد تغییر کلیک نسبت به دوره قبل (داده تا تاریخ E)"
+          sub={`کلیک ${faNum(period)}روزه، روند ۲۸روزه و آمار کلی هر گروه — داده تا ${faDate(E)}`}
           action={<Link href="/groups" className="flex items-center gap-0.5 text-[11px] font-bold text-emerald-700 hover:text-emerald-800">مدیریت گروه‌ها <ChevronLeft className="h-3 w-3" /></Link>}
         >
           وضعیت گروه‌ها
         </CardTitle>
-        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-          {project.groups.map((g) => {
-            const pages = groupPages(project, g, today);
-            const a = aggregate(pages, cur[0], cur[1]);
-            const b = aggregate(pages, prev[0], prev[1]);
-            return (
-              <Link key={g.id} href={`/groups/${g.id}`} className="group rounded-xl border border-slate-200 p-3 transition-all hover:border-emerald-300 hover:shadow-md">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 text-[13px] font-bold text-slate-800">
-                    <span className="h-2.5 w-2.5 rounded-full" style={{ background: g.color ?? '#64748b' }} />
-                    {g.name}
-                    {g.wpSynced && <span className="rounded-md bg-teal-50 px-1.5 py-0.5 text-[9px] font-bold text-teal-600">سینک وردپرس</span>}
-                  </span>
-                  <DeltaV view={deltaView(a.clicks, b.clicks)} size="xs" />
-                </div>
-                <div className="mt-2 flex items-center gap-3 text-[11px] text-slate-400 tabular-nums">
-                  <span>{faNum(a.clicks)} کلیک</span>
-                  <span>· {faNum(a.impressions)} ایمپرشن</span>
-                  <span>· {a.position != null ? faNum(a.position, 1) : '—'} پوزیشن</span>
-                </div>
-              </Link>
-            );
-          })}
-          {/* smart groups quick chips */}
-          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-3">
-            <p className="mb-1.5 text-[11px] font-bold text-slate-500">گروه‌های هوشمند</p>
-            <div className="flex flex-wrap gap-1.5">
-              {(['growing', 'decaying', 'potential', 'striking', 'cannibal', 'zombie', 'new'] as SmartType[]).map((st) => {
-                const count = st === 'cannibal' ? cannibalization(project).length : smartMembers(project, st, today).length;
-                return (
-                  <Link key={st} href={`/groups/smart-${st}`} className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-600 transition-colors hover:border-emerald-300 hover:text-emerald-700">
-                    {SMART_META[st].name} <span className="tabular-nums text-slate-400">({faNum(count)})</span>
-                  </Link>
-                );
-              })}
-            </div>
+        <GroupsGrid project={project} today={today} />
+        {/* گروه‌های هوشمند — میان‌بر */}
+        <div className="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-3">
+          <p className="mb-1.5 flex items-center gap-1 text-[11px] font-bold text-slate-500">
+            <Sparkles className="h-3.5 w-3.5 text-amber-500" /> گروه‌های هوشمند (خودکار — بدون نیاز به ساخت)
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {(['growing', 'decaying', 'potential', 'striking', 'cannibal', 'zombie', 'new'] as SmartType[]).map((st) => {
+              const count = st === 'cannibal' ? cannibalization(project).length : smartMembers(project, st, today).length;
+              return (
+                <Link key={st} href={`/groups/smart-${st}`} className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-600 transition-colors hover:border-emerald-300 hover:text-emerald-700">
+                  {SMART_META[st].name} <span className="tabular-nums text-slate-400">({faNum(count)})</span>
+                </Link>
+              );
+            })}
           </div>
         </div>
       </Card>
 
-      {/* alerts + movers + tasks — §۲.۲ */}
-      <div className="mt-4 grid gap-4 lg:grid-cols-2 xl:grid-cols-4">
-        <Card>
-          <CardTitle
-            sub="بحران‌های فعال پروژه — شدت ← زمان؛ حداکثر ۵ مورد"
-            action={<Link href="/alerts" className="flex items-center gap-0.5 text-[11px] font-bold text-emerald-700 hover:text-emerald-800">مشاهده همه <ChevronLeft className="h-3 w-3" /></Link>}
-          >
-            هشدارها
-          </CardTitle>
-          <div className="space-y-2.5">
-            {activeAlerts.length === 0 && <p className="rounded-xl bg-emerald-50 p-3 text-center text-xs font-bold text-emerald-700">هیچ هشدار فعالی وجود ندارد</p>}
-            {activeAlerts.slice(0, 5).map((a) => (
-              <AlertMini key={a.id} a={a} />
-            ))}
-          </div>
-        </Card>
-        <MoverCard title="بیشترین رشد کلیک" icon={<TrendingUp className="h-4 w-4 text-emerald-600" />} items={gainers} tone="emerald" onOpen={setDrawerUrl} />
-        <MoverCard title="بیشترین سقوط کلیک" icon={<TrendingDown className="h-4 w-4 text-rose-600" />} items={losers} tone="rose" onOpen={setDrawerUrl} />
-        <Card>
-          <CardTitle
-            sub="due_date ≤ امروز و status ≠ انجام‌شده — عقب‌افتاده‌ها اول"
-            action={<Link href="/tasks" className="flex items-center gap-0.5 text-[11px] font-bold text-emerald-700 hover:text-emerald-800">همه تسک‌ها <ChevronLeft className="h-3 w-3" /></Link>}
-          >
-            تسک‌های امروز
-          </CardTitle>
-          <div className="space-y-2">
-            {todayTasks.length === 0 && <p className="rounded-xl bg-slate-50 p-3 text-center text-xs text-slate-400">امروز تسکی با مهلت نزدیک ندارید</p>}
-            {todayTasks.map((t) => (
-              <div key={t.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-2.5">
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-bold text-slate-800">{t.title}</p>
-                  <p className="mt-0.5 text-[10px] text-slate-400">
-                    {t.assignee} · {t.status === 'doing' ? 'در حال انجام' : 'در انتظار'}{t.due ? ` · مهلت ${faDate(t.due)}` : ''}
-                    {t.due && t.due < today && <span className="ms-1 font-bold text-rose-500">عقب‌افتاده</span>}
-                  </p>
-                </div>
-                <span className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold" style={{ background: `${PRIORITY_META[t.priority].color}14`, color: PRIORITY_META[t.priority].color }}>
-                  {PRIORITY_META[t.priority].name}
-                </span>
-              </div>
-            ))}
-          </div>
-        </Card>
+      {/* هشدارها — بخش ردیفی (نه کارت) */}
+      <div className="mt-5">
+        <AlertsSection alerts={activeAlerts} />
+      </div>
+
+      {/* تسک‌های امروز — بخش جذاب، انتهای صفحه */}
+      <div className="mt-5">
+        <TodayTasksSection tasks={todayTasks} today={today} onOpen={setOpenTask} />
       </div>
 
       <PageDrawer url={drawerUrl} onClose={() => setDrawerUrl(null)} />
       <EffectModal ann={effectAnn} onClose={() => setEffectAnn(null)} />
+      <TaskDetailModal task={openTaskLive} onClose={() => setOpenTask(null)} />
     </div>
-  );
-}
-
-function AlertMini({ a }: { a: Alert }) {
-  const tone = a.severity === 'critical' ? 'border-rose-200 bg-rose-50/60' : a.severity === 'warning' ? 'border-amber-200 bg-amber-50/60' : 'border-blue-200 bg-blue-50/60';
-  const t = a.severity === 'critical' ? 'text-rose-700' : a.severity === 'warning' ? 'text-amber-700' : 'text-blue-700';
-  return (
-    <Link href="/alerts" className={cx('block rounded-xl border p-3 transition-transform hover:scale-[1.01]', tone)}>
-      <p className={cx('flex items-center gap-1.5 text-xs font-bold', t)}>
-        {a.severity === 'critical' ? <AlertTriangle className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />}
-        {a.title}
-      </p>
-      <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-500">{a.message}</p>
-    </Link>
-  );
-}
-
-function MoverCard({ title, icon, items, tone, onOpen }: {
-  title: string; icon: React.ReactNode; items: MoverItem[]; tone: 'emerald' | 'rose'; onOpen: (url: string) => void;
-}) {
-  return (
-    <Card>
-      <CardTitle sub="قدر مطلق Δclicks (۲۸ روز اخیر در برابر قبلش) به شرط max(prev,cur) ≥ ۱۰ کلیک">{title}</CardTitle>
-      <div className="space-y-2">
-        {items.length === 0 && <p className="rounded-xl bg-slate-50 p-3 text-center text-xs text-slate-400">مورد قابل‌توجهی نیست</p>}
-        {items.map((m, i) => (
-          <button
-            key={m.page.url}
-            onClick={() => onOpen(m.page.url)}
-            className="flex w-full items-center gap-3 rounded-xl border border-slate-200 p-2.5 text-start transition-colors hover:bg-slate-50"
-          >
-            <span className={cx('flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-extrabold tabular-nums',
-              tone === 'emerald' ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600')}>{faNum(i + 1)}</span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-xs font-bold text-slate-800">{m.page.title}</span>
-              <span className="mt-0.5 block truncate font-mono text-[10px] text-slate-400" dir="ltr">{m.page.url}</span>
-              <span className="mt-1 flex flex-wrap gap-1">
-                {m.reasons.map((r) => (
-                  <span key={r} className={cx('rounded-md px-1.5 py-0.5 text-[9px] font-bold', REASON_META[r].cls)}>{REASON_META[r].label}</span>
-                ))}
-              </span>
-            </span>
-            <span className="shrink-0 text-end">
-              <span className={cx('block text-xs font-extrabold tabular-nums', tone === 'emerald' ? 'text-emerald-600' : 'text-rose-600')}>
-                {m.dClicks >= 0 ? '+' : '−'}{faNum(Math.abs(m.dClicks))}
-              </span>
-              <span className="block text-[10px] text-slate-400 tabular-nums">{faNum(m.agg.clicks)} کلیک</span>
-              <span className="block text-[10px] text-slate-400 tabular-nums">({faNum(m.prev.clicks)} ←)</span>
-            </span>
-            <ArrowLeft className="h-3.5 w-3.5 shrink-0 text-slate-300" />
-          </button>
-        ))}
-      </div>
-    </Card>
   );
 }
