@@ -9,7 +9,7 @@ import type { Alert, Annotation, SmartType } from '@/lib/types';
 import { aggregate, faDate, faNum, faPct, faWeekdayFmt, windowPair, dataEnd, deltaView, posDeltaView } from '@/lib/calc';
 import { groupPages, projectHealth, smartMembers, moversOf, cannibalization } from '@/lib/smart';
 import type { MoverItem, MoverReason } from '@/lib/smart';
-import { GSCChart } from '@/components/charts';
+import { GscPerformance } from '@/components/gsc-performance';
 import { Badge, Card, CardTitle, DeltaV, Loader, PageHeader, cx } from '@/components/ui';
 import { AnnotationIconLegend, EffectModal } from '@/components/annotation';
 import { PageDrawer } from '@/components/page-drawer';
@@ -24,7 +24,6 @@ const REASON_META: Record<MoverReason, { label: string; cls: string }> = {
 export default function Home() {
   const { state, today } = useApp();
   const project = useProject();
-  const [showAnn, setShowAnn] = useState(true);
   const [drawerUrl, setDrawerUrl] = useState<string | null>(null);
   const [effectAnn, setEffectAnn] = useState<Annotation | null>(null);
 
@@ -116,51 +115,18 @@ export default function Home() {
         </div>
       </div>
 
-      {/* chart + alerts */}
-      <div className="mt-4 grid gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardTitle
-            sub="مطابق نمودار Search Console — ۹۰ روز اخیر؛ روی هر کارت متریک کلیک کنید تا خطش روشن/خاموش شود"
-            action={
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-bold text-slate-400">داده تا {faDate(E)}</span>
-                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-500">
-                  <input type="checkbox" checked={showAnn} onChange={(e) => setShowAnn(e.target.checked)} className="accent-emerald-600" />
-                  حاشیه‌نویسی‌ها
-                </label>
-              </div>
-            }
-          >
-            روند عملکرد سایت
-          </CardTitle>
-          <GSCChart
-            pages={project.pages}
-            today={E}
-            annotations={project.annotations}
-            showAnnotations={showAnn}
-            onAnnotationClick={setEffectAnn}
-            height={300}
-          />
-          <div className="mt-3 border-t border-slate-100 pt-3">
-            <AnnotationIconLegend />
-          </div>
-        </Card>
-
-        {/* alerts */}
-        <Card>
-          <CardTitle
-            sub="بحران‌های فعال پروژه — شدت ← زمان؛ حداکثر ۵ مورد"
-            action={<Link href="/alerts" className="flex items-center gap-0.5 text-[11px] font-bold text-emerald-700 hover:text-emerald-800">مشاهده همه <ChevronLeft className="h-3 w-3" /></Link>}
-          >
-            هشدارها
-          </CardTitle>
-          <div className="space-y-2.5">
-            {activeAlerts.length === 0 && <p className="rounded-xl bg-emerald-50 p-3 text-center text-xs font-bold text-emerald-700">هیچ هشدار فعالی وجود ندارد</p>}
-            {activeAlerts.slice(0, 5).map((a) => (
-              <AlertMini key={a.id} a={a} />
-            ))}
-          </div>
-        </Card>
+      {/* GSC Performance — exact Search Console experience (chart, filters, compare, table) */}
+      <div className="mt-4">
+        <GscPerformance
+          pages={project.pages}
+          today={E}
+          lastSync={project.gsc.lastSync}
+          annotations={project.annotations}
+          onAnnotationClick={setEffectAnn}
+        />
+        <div className="mt-3">
+          <AnnotationIconLegend />
+        </div>
       </div>
 
       {/* groups status */}
@@ -211,8 +177,22 @@ export default function Home() {
         </div>
       </Card>
 
-      {/* movers + tasks — §۲.۲: ۳ بیشترین رشد / ۳ بیشترین سقوط بر اساس |Δclicks| با شرط max(prev,cur) ≥ ۱۰ */}
-      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+      {/* alerts + movers + tasks — §۲.۲ */}
+      <div className="mt-4 grid gap-4 lg:grid-cols-2 xl:grid-cols-4">
+        <Card>
+          <CardTitle
+            sub="بحران‌های فعال پروژه — شدت ← زمان؛ حداکثر ۵ مورد"
+            action={<Link href="/alerts" className="flex items-center gap-0.5 text-[11px] font-bold text-emerald-700 hover:text-emerald-800">مشاهده همه <ChevronLeft className="h-3 w-3" /></Link>}
+          >
+            هشدارها
+          </CardTitle>
+          <div className="space-y-2.5">
+            {activeAlerts.length === 0 && <p className="rounded-xl bg-emerald-50 p-3 text-center text-xs font-bold text-emerald-700">هیچ هشدار فعالی وجود ندارد</p>}
+            {activeAlerts.slice(0, 5).map((a) => (
+              <AlertMini key={a.id} a={a} />
+            ))}
+          </div>
+        </Card>
         <MoverCard title="بیشترین رشد کلیک" icon={<TrendingUp className="h-4 w-4 text-emerald-600" />} items={gainers} tone="emerald" onOpen={setDrawerUrl} />
         <MoverCard title="بیشترین سقوط کلیک" icon={<TrendingDown className="h-4 w-4 text-rose-600" />} items={losers} tone="rose" onOpen={setDrawerUrl} />
         <Card>
