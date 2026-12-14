@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   description: "به‌جای غرق شدن در سرچ کنسول و اکسل، پروژه را باز کنید و در ۳۰ ثانیه وضعیت سایت را ببینید.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="fa" dir="rtl" className="h-full antialiased">
       <head>

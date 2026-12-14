@@ -6,7 +6,7 @@ import { useApp, useProject } from '@/lib/store';
 import { TASK_STATUS_META } from '@/lib/types';
 import type { Task, TaskStatus } from '@/lib/types';
 import { faNum } from '@/lib/calc';
-import { Badge, Btn, Loader, PageHeader, Tabs, cx } from '@/components/ui';
+import { Btn, Loader, PageHeader, Tabs, cx } from '@/components/ui';
 import { TaskCard, TaskDetailModal, CreateTaskModal } from '@/components/task';
 import { PageDrawer } from '@/components/page-drawer';
 
@@ -72,10 +72,10 @@ export default function TasksPage() {
         {COLS.map((col) => {
           const items = byStatus(col);
           return (
-            <div key={col} className={cx('rounded-2xl border-t-[3px] bg-white/70 p-2.5', COL_TONE[col])}>
+            <div key={col} className={cx('rounded-2xl border-t-[3px] bg-slate-50/60 p-2.5', COL_TONE[col])}>
               <div className="mb-2.5 flex items-center justify-between px-1.5 pt-1">
                 <p className="text-[12px] font-extrabold text-slate-700">{TASK_STATUS_META[col].name}</p>
-                <span className="rounded-lg bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-slate-500">{faNum(items.length)}</span>
+                <span className="rounded-lg bg-white px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-slate-500 shadow-sm">{faNum(items.length)}</span>
               </div>
               <div className="space-y-2.5">
                 {items.map((t) => (
@@ -87,7 +87,7 @@ export default function TasksPage() {
                   />
                 ))}
                 {items.length === 0 && (
-                  <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-[11px] text-slate-400">خالی</p>
+                  <p className="rounded-xl border border-dashed border-slate-200 bg-white/50 p-4 text-center text-[11px] text-slate-400">خالی</p>
                 )}
               </div>
               {col === 'done' && items.length > 0 && (
@@ -98,17 +98,6 @@ export default function TasksPage() {
             </div>
           );
         })}
-      </div>
-
-      {/* filters hint */}
-      <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-4">
-        <p className="text-[11px] text-slate-500">فیلترهای قابل اعمال (نسخه تیمی): گروه صفحات، دسته‌بندی وردپرس، اولویت، شخص انجام‌دهنده — تسک‌ها با کلیک باز می‌شوند و متریک‌های صفحه پیوست‌شده و گزارش تأیید را دارند.</p>
-        <div className="flex gap-1.5">
-          <Badge tone="slate">گروه صفحات</Badge>
-          <Badge tone="blue">دسته وردپرس</Badge>
-          <Badge tone="amber">اولویت</Badge>
-          <Badge tone="purple">مسئول</Badge>
-        </div>
       </div>
 
       <TaskDetailModal task={openTaskLive} onClose={() => setOpenTask(null)} />

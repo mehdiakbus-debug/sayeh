@@ -9,7 +9,7 @@ import { faDate, faNum } from '@/lib/calc';
 import { Badge, Btn, Card, Loader, PageHeader, Tabs, cx } from '@/components/ui';
 import { AnnotationItem, AnnotationForm, AnnotationIconLegend } from '@/components/annotation';
 
-type CatFilter = 'all' | 'page' | 'site' | 'auto';
+type CatFilter = 'all' | 'page' | 'site' | 'group' | 'auto';
 
 export default function AnnotationsPage() {
   const { state, dispatch } = useApp();
@@ -23,6 +23,7 @@ export default function AnnotationsPage() {
   let items: Annotation[] = project.annotations;
   if (catFilter === 'page') items = items.filter((a) => a.scope === 'page');
   if (catFilter === 'site') items = items.filter((a) => a.scope === 'site');
+  if (catFilter === 'group') items = items.filter((a) => a.scope === 'group');
   if (catFilter === 'auto') items = items.filter((a) => a.source !== 'user');
   if (cat !== 'all') items = items.filter((a) => a.category === cat);
 
@@ -41,6 +42,7 @@ export default function AnnotationsPage() {
           tabs={[
             { id: 'all', label: 'همه', count: project.annotations.length },
             { id: 'page', label: 'روی صفحه', count: project.annotations.filter((a) => a.scope === 'page').length },
+            { id: 'group', label: 'روی گروه', count: project.annotations.filter((a) => a.scope === 'group').length },
             { id: 'site', label: 'کل سایت', count: project.annotations.filter((a) => a.scope === 'site').length },
             { id: 'auto', label: 'خودکار (وردپرس/تسک)', count: project.annotations.filter((a) => a.source !== 'user').length },
           ]}
