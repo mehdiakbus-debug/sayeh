@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Download, FileText, Filter, Globe, HelpCircle, ListFilter, Pencil, Plus,
+  ChevronLeft, ChevronRight, Download, FileText, Filter, Globe, HelpCircle, ListFilter, Pencil, Plus,
   Search, Smartphone, Sparkles, X,
 } from 'lucide-react';
 import type { Annotation, Page } from '@/lib/types';
@@ -12,7 +12,7 @@ import {
   formatExactNumber,
   type GSMetric,
 } from '@/components/charts';
-import { cx } from '@/components/ui';
+import { cx, ShowMore } from '@/components/ui';
 
 // =========================================================================
 // GSC Performance module — exact port of the Google Search Console
@@ -50,6 +50,10 @@ const TAB_META: { key: TableTab; label: string; colTitle: string }[] = [
 ];
 
 const CATEGORICAL: FilterDimension[] = ['country', 'device', 'appearance'];
+
+// جدول نتایج — دقیقاً مثل Search Console: هر صفحه حداکثر ۱۰۰ ردیف + دکمه ۱۰۰ تای بعدی؛
+// به‌علاوه پیش‌نمایش ۷ ردیف اول با افکت فید و «نمایش بیشتر»
+const TABLE_PAGE_SIZE = 100;
 
 const OPTIONS_MAP: Partial<Record<FilterDimension, string[]>> = {
   country: ['Iran', 'Germany', 'United Arab Emirates', 'Canada', 'Turkey'],
@@ -135,6 +139,9 @@ export function GscPerformance({
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [filters, setFilters] = useState<FilterItem[]>([]);
   const [visible, setVisible] = useState<GSMetric[]>(['clicks', 'impressions']);
+  // ----- results table pagination (GSC: max 100 rows per page) -----
+  const [tablePage, setTablePage] = useState(0);
+  const tableRef = useRef<HTMLDivElement>(null);
 
   // ----- ui state -----
   const [newOpen, setNewOpen] = useState(false);
@@ -382,6 +389,28 @@ export function GscPerformance({
     });
     return arr;
   }, [rowsFiltered, sortBy, sortDir]);
+
+  // صفحه فعلی جدول — با تغییر تب/فیلتر/مرتب‌سازی به صفحه اول برمی‌گردد
+  const totalRows = rowsSorted.length;
+  const totalPages = Math.max(1, Math.ceil(totalRows / TABLE_PAGE_SIZE));
+  const safePage = Math.min(tablePage, totalPages - 1);
+  const rowsPage = useMemo(
+    () => rowsSorted.slice(safePage * TABLE_PAGE_SIZE, (safePage + 1) * TABLE_PAGE_SIZE),
+    [rowsSorted, safePage]
+  );
+  const rangeFrom = totalRows === 0 ? 0 : safePage * TABLE_PAGE_SIZE + 1;
+  const rangeTo = Math.min(totalRows, (safePage + 1) * TABLE_PAGE_SIZE);
+
+  useEffect(() => { setTablePage(0); }, [activeTableTab, sortBy, sortDir, filters, searchType, days, tableFilterInput]);
+
+  const gotoTablePage = (p: number) => {
+    const next = Math.max(0, Math.min(totalPages - 1, p));
+    setTablePage(next);
+    if (next !== safePage) {
+      // جدول را به دید کاربر برگردانیم تا ۱۰۰ ردیف بعدی را از ابتدا ببیند
+      requestAnimationFrame(() => tableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    }
+  };
 
   // ----- interactions -----
   const toggleMetric = (m: GSMetric) => {
@@ -704,56 +733,87 @@ export function GscPerformance({
           </div>
         )}
 
-        {/* Data Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs sm:text-[13px]">
-            <thead>
-              <tr className="border-b border-[#dadce0] text-[#5f6368] bg-white select-none">
-                <th className="py-3 px-5 font-medium">{colTitle}</th>
-                {(['clicks', 'impressions', 'ctr', 'position'] as const).map((col) => (
-                  <th
-                    key={col}
-                    onClick={() => sortTable(col)}
-                    className={cx('py-3 font-medium text-right cursor-pointer hover:text-[#202124] transition', col === 'position' ? 'px-5' : 'px-4')}
-                  >
-                    <span className="inline-flex items-center justify-end gap-1">
-                      <span className={cx('text-[#1a73e8]', sortBy !== col && 'hidden')}>
-                        {sortDir === 'desc' ? '↓' : '↑'}
-                      </span>
-                      <span>{col === 'clicks' ? 'Clicks' : col === 'impressions' ? 'Impressions' : col === 'ctr' ? 'CTR' : 'Position'}</span>
-                    </span>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#e8eaed] text-[#202124]">
-              {rowsSorted.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="py-10 text-center text-[#5f6368] text-sm">No data available for the selected filters.</td>
-                </tr>
-              )}
-              {rowsSorted.map((row) => (
-                <tr
-                  key={row.name}
-                  onClick={() => handleTableRowClick(activeTableTab, row.name)}
-                  className="hover:bg-[#f1f3f4]/80 transition cursor-pointer group"
-                >
-                  <td className="py-3 px-5 font-normal text-[#202124] group-hover:text-[#1a73e8] truncate max-w-[220px] sm:max-w-md persian-text">{row.name}</td>
-                  <td className="py-3 px-4 text-right text-[#4285f4] font-medium">{formatExactNumber(row.clicks)}</td>
-                  <td className="py-3 px-4 text-right text-[#5e35b1] font-medium">{formatExactNumber(row.impressions)}</td>
-                  <td className="py-3 px-4 text-right text-[#5f6368]">{row.ctr.toFixed(1)}%</td>
-                  <td className="py-3 px-5 text-right text-[#5f6368]">{row.position != null ? row.position.toFixed(1) : '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        {/* Data Table — GSC pagination: max 100 rows per page + show-more preview of 7 rows */}
+        <div ref={tableRef}>
+          <ShowMore
+            collapsedHeight={352}
+            fadeTo="#ffffff"
+            moreLabel="نمایش بیشتر"
+            lessLabel="نمایش کمتر"
+          >
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs sm:text-[13px]">
+                <thead>
+                  <tr className="border-b border-[#dadce0] text-[#5f6368] bg-white select-none">
+                    <th className="py-3 px-5 font-medium">{colTitle}</th>
+                    {(['clicks', 'impressions', 'ctr', 'position'] as const).map((col) => (
+                      <th
+                        key={col}
+                        onClick={() => sortTable(col)}
+                        className={cx('py-3 font-medium text-right cursor-pointer hover:text-[#202124] transition', col === 'position' ? 'px-5' : 'px-4')}
+                      >
+                        <span className="inline-flex items-center justify-end gap-1">
+                          <span className={cx('text-[#1a73e8]', sortBy !== col && 'hidden')}>
+                            {sortDir === 'desc' ? '↓' : '↑'}
+                          </span>
+                          <span>{col === 'clicks' ? 'Clicks' : col === 'impressions' ? 'Impressions' : col === 'ctr' ? 'CTR' : 'Position'}</span>
+                        </span>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#e8eaed] text-[#202124]">
+                  {rowsPage.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-10 text-center text-[#5f6368] text-sm">No data available for the selected filters.</td>
+                    </tr>
+                  )}
+                  {rowsPage.map((row) => (
+                    <tr
+                      key={row.name}
+                      onClick={() => handleTableRowClick(activeTableTab, row.name)}
+                      className="hover:bg-[#f1f3f4]/80 transition cursor-pointer group"
+                    >
+                      <td className="py-3 px-5 font-normal text-[#202124] group-hover:text-[#1a73e8] truncate max-w-[220px] sm:max-w-md persian-text">{row.name}</td>
+                      <td className="py-3 px-4 text-right text-[#4285f4] font-medium">{formatExactNumber(row.clicks)}</td>
+                      <td className="py-3 px-4 text-right text-[#5e35b1] font-medium">{formatExactNumber(row.impressions)}</td>
+                      <td className="py-3 px-4 text-right text-[#5f6368]">{row.ctr.toFixed(1)}%</td>
+                      <td className="py-3 px-5 text-right text-[#5f6368]">{row.position != null ? row.position.toFixed(1) : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </ShowMore>
         </div>
 
-        {/* Pagination Footer */}
+        {/* Pagination Footer — exact GSC: range + next/previous 100 rows */}
         <div className="px-5 py-2.5 border-t border-[#dadce0] flex items-center justify-between text-xs text-[#5f6368] bg-white">
-          <span className="text-[11px] text-[#5f6368]">Tip: Click any row to filter the chart and report by that item.</span>
-          <div className="flex items-center gap-4">
-            <span>{rowsSorted.length > 0 ? `1–${rowsSorted.length} of ${rowsSorted.length}` : '0–0 of 0'}</span>
+          <span className="text-[11px] text-[#5f6368] hidden sm:inline">
+            {totalRows > TABLE_PAGE_SIZE ? 'Showing up to 100 rows — use the arrows for the next 100.' : 'Tip: Click any row to filter the chart and report by that item.'}
+          </span>
+          <div className="flex items-center gap-3 ms-auto" dir="ltr">
+            <button
+              onClick={() => gotoTablePage(safePage - 1)}
+              disabled={safePage === 0}
+              title="Previous 100 rows"
+              aria-label="Previous 100 rows"
+              className={cx('p-1.5 rounded-full transition', safePage === 0 ? 'text-[#dadce0] cursor-default' : 'text-[#5f6368] hover:bg-[#f1f3f4] hover:text-[#202124]')}
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="tabular-nums text-[#3c4043] font-medium min-w-[90px] text-center">
+              {rangeFrom}–{rangeTo} of {totalRows}
+            </span>
+            <button
+              onClick={() => gotoTablePage(safePage + 1)}
+              disabled={safePage >= totalPages - 1}
+              title="Next 100 rows"
+              aria-label="Next 100 rows"
+              className={cx('p-1.5 rounded-full transition', safePage >= totalPages - 1 ? 'text-[#dadce0] cursor-default' : 'text-[#5f6368] hover:bg-[#f1f3f4] hover:text-[#202124]')}
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
           </div>
         </div>
       </div>
