@@ -2,17 +2,24 @@
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, ArrowLeft, Bell, ChevronLeft, ListTodo, TrendingDown, TrendingUp } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Bell, ChevronLeft, TrendingDown, TrendingUp } from 'lucide-react';
 import { useApp, useProject } from '@/lib/store';
 import { SMART_META } from '@/lib/types';
 import type { Alert, Annotation, SmartType } from '@/lib/types';
-import { aggregate, delta, faDate, faNum, faPct, faSignedPct, faWeekdayFmt, windowPair } from '@/lib/calc';
+import { aggregate, faDate, faNum, faPct, faWeekdayFmt, windowPair, dataEnd, deltaView, posDeltaView } from '@/lib/calc';
 import { groupPages, projectHealth, smartMembers, moversOf, cannibalization } from '@/lib/smart';
+import type { MoverItem, MoverReason } from '@/lib/smart';
 import { GSCChart } from '@/components/charts';
-import { Badge, Card, CardTitle, Delta, Loader, PageHeader, cx } from '@/components/ui';
+import { Badge, Card, CardTitle, DeltaV, Loader, PageHeader, cx } from '@/components/ui';
 import { AnnotationIconLegend, EffectModal } from '@/components/annotation';
 import { PageDrawer } from '@/components/page-drawer';
 import { PRIORITY_META } from '@/lib/types';
+
+const REASON_META: Record<MoverReason, { label: string; cls: string }> = {
+  annotation: { label: 'Annotation ۱۴ روز اخیر', cls: 'bg-blue-50 text-blue-700' },
+  alert: { label: 'Alert باز', cls: 'bg-rose-50 text-rose-700' },
+  new: { label: 'صفحه جدید', cls: 'bg-teal-50 text-teal-700' },
+};
 
 export default function Home() {
   const { state, today } = useApp();
@@ -22,53 +29,91 @@ export default function Home() {
   const [effectAnn, setEffectAnn] = useState<Annotation | null>(null);
 
   const period = state?.period ?? 28;
+  // §۰.۳: همه بازه‌ها به E ختم می‌شوند (E = امروز منهای تأخیر داده GSC)
+  const E = dataEnd(today);
   const { cur, prev } = windowPair(period, today);
 
   const agg = useMemo(() => (project ? aggregate(project.pages, cur[0], cur[1]) : null), [project, cur]);
   const prevAgg = useMemo(() => (project ? aggregate(project.pages, prev[0], prev[1]) : null), [project, prev]);
-  const movers = useMemo(() => (project ? moversOf(project.pages, today) : null), [project, today]);
+  const movers = useMemo(
+    () => (project ? moversOf(project.pages, today, { annotations: project.annotations, alerts: project.alerts }) : null),
+    [project, today]
+  );
 
   if (!state || !project || !agg || !prevAgg || !movers) return <Loader />;
 
   const health = projectHealth(project, today);
-  const gainers = movers.gainers.filter((m) => m.delta > 0.1).slice(0, 3);
-  const losers = movers.losers.filter((m) => m.delta < -0.1).slice(0, 3);
-  const todayTasks = project.tasks.filter((t) => (t.status === 'doing') || (t.status === 'todo' && t.due && t.due <= today)).slice(0, 4);
+  const gainers = movers.gainers.slice(0, 3);
+  const losers = movers.losers.slice(0, 3);
+  // §۲.۲: تسک‌های امروز — due_date ≤ today و status ≠ Done؛ مرتب‌سازی: عقب‌افتاده‌ها، سپس اولویت
+  const todayTasks = project.tasks
+    .filter((t) => (t.status === 'doing') || (t.status === 'todo' && t.due && t.due <= today))
+    .sort((a, b) => {
+      const ao = a.due && a.due < today ? 0 : 1;
+      const bo = b.due && b.due < today ? 0 : 1;
+      if (ao !== bo) return ao - bo;
+      return ['urgent', 'high', 'medium', 'low'].indexOf(a.priority) - ['urgent', 'high', 'medium', 'low'].indexOf(b.priority);
+    })
+    .slice(0, 5);
   const activeAlerts = project.alerts.filter((a) => !a.dismissed);
 
   return (
     <div>
       <PageHeader
         title={`خلاصه امروز — ${project.name}`}
-        sub={`${faWeekdayFmt(today)} ${faDate(today)} · دوره انتخابی: ${faNum(period)} روز اخیر در مقایسه با ${faNum(period)} روز قبلش`}
+        sub={`${faWeekdayFmt(today)} ${faDate(today)} · دوره ${faNum(period)}روزه در مقایسه با ${faNum(period)} روز قبلش`}
         actions={
-          <div className="flex items-center gap-2">
-            <span className={cx('flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold',
-              health.color === 'green' ? 'bg-emerald-50 text-emerald-700' : health.color === 'amber' ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700')}>
-              <span className={cx('h-2 w-2 rounded-full', health.color === 'green' ? 'bg-emerald-500' : health.color === 'amber' ? 'bg-amber-500' : 'bg-rose-500')} />
-              وضعیت کلی: {health.color === 'green' ? 'خوب' : health.color === 'amber' ? 'قابل‌قبول' : 'نیازمند بررسی'}
-              <Delta v={health.delta} size="xs" />
+          <div className="flex flex-wrap items-center gap-2">
+            {/* §۰.۱: در UI همیشه نوشته شود «داده تا تاریخ X» + زمان آخرین sync */}
+            <span className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-600" title={`تأخیر داده GSC: ${faNum(2)} روز — تمام بازه‌ها به E ختم می‌شوند`}>
+              داده تا {faDate(E)}
+              <span className="text-slate-300">|</span>
+              <span className="font-medium text-slate-400">آخرین سینک: {faDate(project.gsc.lastSync)}</span>
+            </span>
+            <span
+              className={cx('flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold',
+                health.color === 'green' ? 'bg-emerald-50 text-emerald-700' : health.color === 'amber' ? 'bg-amber-50 text-amber-700' : health.color === 'red' ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-500')}
+              title={health.note}
+            >
+              <span className={cx('h-2 w-2 rounded-full', health.color === 'green' ? 'bg-emerald-500' : health.color === 'amber' ? 'bg-amber-500' : health.color === 'red' ? 'bg-rose-500' : 'bg-slate-400')} />
+              وضعیت کلی: {health.color === 'green' ? 'خوب' : health.color === 'amber' ? 'قابل‌قبول' : health.color === 'red' ? 'نیازمند بررسی' : 'بدون داده'}
+              <DeltaV view={deltaView(agg.clicks, prevAgg.clicks)} size="xs" />
             </span>
           </div>
         }
       />
 
-      {/* KPI strip */}
+      {/* KPI strip — §۲.۲ */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {[
-          { l: 'کلیک', v: faNum(agg.clicks), d: delta(agg.clicks, prevAgg.clicks) },
-          { l: 'ایمپرشن', v: faNum(agg.impressions), d: delta(agg.impressions, prevAgg.impressions) },
-          { l: 'CTR', v: faPct(agg.ctr), d: delta(agg.ctr, prevAgg.ctr) },
-          { l: 'میانگین پوزیشن', v: agg.position != null ? faNum(agg.position, 1) : '—', d: agg.position != null && prevAgg.position != null ? (prevAgg.position - agg.position) / prevAgg.position : undefined },
-        ].map((k) => (
-          <div key={k.l} className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
-            <p className="text-xs font-medium text-slate-500">{k.l}</p>
-            <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="text-2xl font-extrabold tabular-nums text-slate-900">{k.v}</span>
-              {k.d !== undefined && <Delta v={k.d} />}
-            </div>
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
+          <p className="text-xs font-medium text-slate-500">کلیک</p>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="text-2xl font-extrabold tabular-nums text-slate-900">{faNum(agg.clicks)}</span>
+            <DeltaV view={deltaView(agg.clicks, prevAgg.clicks)} />
           </div>
-        ))}
+        </div>
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
+          <p className="text-xs font-medium text-slate-500">ایمپرشن</p>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="text-2xl font-extrabold tabular-nums text-slate-900">{faNum(agg.impressions)}</span>
+            <DeltaV view={deltaView(agg.impressions, prevAgg.impressions)} />
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
+          <p className="text-xs font-medium text-slate-500">CTR</p>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="text-2xl font-extrabold tabular-nums text-slate-900">{faPct(agg.ctr)}</span>
+            <DeltaV view={deltaView(agg.ctr, prevAgg.ctr)} />
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
+          <p className="text-xs font-medium text-slate-500">میانگین پوزیشن</p>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="text-2xl font-extrabold tabular-nums text-slate-900">{agg.position != null ? faNum(agg.position, 1) : '—'}</span>
+            <DeltaV view={posDeltaView(agg.position, prevAgg.position)} />
+          </div>
+          <p className="mt-0.5 text-[10px] text-slate-400">کاهش رتبه عددی = بهبود</p>
+        </div>
       </div>
 
       {/* chart + alerts */}
@@ -78,6 +123,7 @@ export default function Home() {
             sub="مطابق نمودار Search Console — ۹۰ روز اخیر؛ روی هر کارت متریک کلیک کنید تا خطش روشن/خاموش شود"
             action={
               <div className="flex items-center gap-2">
+                <span className="text-[10px] font-bold text-slate-400">داده تا {faDate(E)}</span>
                 <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-500">
                   <input type="checkbox" checked={showAnn} onChange={(e) => setShowAnn(e.target.checked)} className="accent-emerald-600" />
                   حاشیه‌نویسی‌ها
@@ -89,7 +135,7 @@ export default function Home() {
           </CardTitle>
           <GSCChart
             pages={project.pages}
-            today={today}
+            today={E}
             annotations={project.annotations}
             showAnnotations={showAnn}
             onAnnotationClick={setEffectAnn}
@@ -103,14 +149,14 @@ export default function Home() {
         {/* alerts */}
         <Card>
           <CardTitle
-            sub="بحران‌های فعال پروژه"
-            action={<Link href="/alerts" className="flex items-center gap-0.5 text-[11px] font-bold text-emerald-700 hover:text-emerald-800">همه هشدارها <ChevronLeft className="h-3 w-3" /></Link>}
+            sub="بحران‌های فعال پروژه — شدت ← زمان؛ حداکثر ۵ مورد"
+            action={<Link href="/alerts" className="flex items-center gap-0.5 text-[11px] font-bold text-emerald-700 hover:text-emerald-800">مشاهده همه <ChevronLeft className="h-3 w-3" /></Link>}
           >
             هشدارها
           </CardTitle>
           <div className="space-y-2.5">
             {activeAlerts.length === 0 && <p className="rounded-xl bg-emerald-50 p-3 text-center text-xs font-bold text-emerald-700">هیچ هشدار فعالی وجود ندارد</p>}
-            {activeAlerts.slice(0, 3).map((a) => (
+            {activeAlerts.slice(0, 5).map((a) => (
               <AlertMini key={a.id} a={a} />
             ))}
           </div>
@@ -120,7 +166,7 @@ export default function Home() {
       {/* groups status */}
       <Card className="mt-4">
         <CardTitle
-          sub="هر گروه با یک فلش و درصد تغییر کلیک نسبت به دوره قبل"
+          sub="هر گروه با یک فلش و درصد تغییر کلیک نسبت به دوره قبل (داده تا تاریخ E)"
           action={<Link href="/groups" className="flex items-center gap-0.5 text-[11px] font-bold text-emerald-700 hover:text-emerald-800">مدیریت گروه‌ها <ChevronLeft className="h-3 w-3" /></Link>}
         >
           وضعیت گروه‌ها
@@ -130,7 +176,6 @@ export default function Home() {
             const pages = groupPages(project, g, today);
             const a = aggregate(pages, cur[0], cur[1]);
             const b = aggregate(pages, prev[0], prev[1]);
-            const d = delta(a.clicks, b.clicks);
             return (
               <Link key={g.id} href={`/groups/${g.id}`} className="group rounded-xl border border-slate-200 p-3 transition-all hover:border-emerald-300 hover:shadow-md">
                 <div className="flex items-center justify-between">
@@ -139,7 +184,7 @@ export default function Home() {
                     {g.name}
                     {g.wpSynced && <span className="rounded-md bg-teal-50 px-1.5 py-0.5 text-[9px] font-bold text-teal-600">سینک وردپرس</span>}
                   </span>
-                  <Delta v={d} size="xs" />
+                  <DeltaV view={deltaView(a.clicks, b.clicks)} size="xs" />
                 </div>
                 <div className="mt-2 flex items-center gap-3 text-[11px] text-slate-400 tabular-nums">
                   <span>{faNum(a.clicks)} کلیک</span>
@@ -166,13 +211,13 @@ export default function Home() {
         </div>
       </Card>
 
-      {/* movers + tasks */}
+      {/* movers + tasks — §۲.۲: ۳ بیشترین رشد / ۳ بیشترین سقوط بر اساس |Δclicks| با شرط max(prev,cur) ≥ ۱۰ */}
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         <MoverCard title="بیشترین رشد کلیک" icon={<TrendingUp className="h-4 w-4 text-emerald-600" />} items={gainers} tone="emerald" onOpen={setDrawerUrl} />
         <MoverCard title="بیشترین سقوط کلیک" icon={<TrendingDown className="h-4 w-4 text-rose-600" />} items={losers} tone="rose" onOpen={setDrawerUrl} />
         <Card>
           <CardTitle
-            sub="تسک‌های در جریان یا با مهلت امروز"
+            sub="due_date ≤ امروز و status ≠ انجام‌شده — عقب‌افتاده‌ها اول"
             action={<Link href="/tasks" className="flex items-center gap-0.5 text-[11px] font-bold text-emerald-700 hover:text-emerald-800">همه تسک‌ها <ChevronLeft className="h-3 w-3" /></Link>}
           >
             تسک‌های امروز
@@ -185,6 +230,7 @@ export default function Home() {
                   <p className="truncate text-xs font-bold text-slate-800">{t.title}</p>
                   <p className="mt-0.5 text-[10px] text-slate-400">
                     {t.assignee} · {t.status === 'doing' ? 'در حال انجام' : 'در انتظار'}{t.due ? ` · مهلت ${faDate(t.due)}` : ''}
+                    {t.due && t.due < today && <span className="ms-1 font-bold text-rose-500">عقب‌افتاده</span>}
                   </p>
                 </div>
                 <span className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold" style={{ background: `${PRIORITY_META[t.priority].color}14`, color: PRIORITY_META[t.priority].color }}>
@@ -217,12 +263,11 @@ function AlertMini({ a }: { a: Alert }) {
 }
 
 function MoverCard({ title, icon, items, tone, onOpen }: {
-  title: string; icon: React.ReactNode; items: { page: { url: string; title: string }; agg: { clicks: number }; delta: number }[];
-  tone: 'emerald' | 'rose'; onOpen: (url: string) => void;
+  title: string; icon: React.ReactNode; items: MoverItem[]; tone: 'emerald' | 'rose'; onOpen: (url: string) => void;
 }) {
   return (
     <Card>
-      <CardTitle sub="مقایسه ۲۸ روز اخیر با دوره قبل">{title}</CardTitle>
+      <CardTitle sub="قدر مطلق Δclicks (۲۸ روز اخیر در برابر قبلش) به شرط max(prev,cur) ≥ ۱۰ کلیک">{title}</CardTitle>
       <div className="space-y-2">
         {items.length === 0 && <p className="rounded-xl bg-slate-50 p-3 text-center text-xs text-slate-400">مورد قابل‌توجهی نیست</p>}
         {items.map((m, i) => (
@@ -236,10 +281,18 @@ function MoverCard({ title, icon, items, tone, onOpen }: {
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-bold text-slate-800">{m.page.title}</span>
               <span className="mt-0.5 block truncate font-mono text-[10px] text-slate-400" dir="ltr">{m.page.url}</span>
+              <span className="mt-1 flex flex-wrap gap-1">
+                {m.reasons.map((r) => (
+                  <span key={r} className={cx('rounded-md px-1.5 py-0.5 text-[9px] font-bold', REASON_META[r].cls)}>{REASON_META[r].label}</span>
+                ))}
+              </span>
             </span>
             <span className="shrink-0 text-end">
-              <Delta v={m.delta} size="xs" />
+              <span className={cx('block text-xs font-extrabold tabular-nums', tone === 'emerald' ? 'text-emerald-600' : 'text-rose-600')}>
+                {m.dClicks >= 0 ? '+' : '−'}{faNum(Math.abs(m.dClicks))}
+              </span>
               <span className="block text-[10px] text-slate-400 tabular-nums">{faNum(m.agg.clicks)} کلیک</span>
+              <span className="block text-[10px] text-slate-400 tabular-nums">({faNum(m.prev.clicks)} ←)</span>
             </span>
             <ArrowLeft className="h-3.5 w-3.5 shrink-0 text-slate-300" />
           </button>
