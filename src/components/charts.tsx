@@ -124,7 +124,7 @@ function niceStep(range: number): number {
 // ------------------------------------------------------------------
 export function GSCChart({
   pages, today, annotations = [], showAnnotations = true, onAnnotationClick,
-  height = 300, defaultVisible = ['clicks', 'impressions'],
+  height = 300, defaultVisible = ['clicks', 'impressions'], showMA = false,
 }: {
   pages: Page[];
   today: string;
@@ -133,6 +133,7 @@ export function GSCChart({
   onAnnotationClick?: (a: Annotation) => void;
   height?: number;
   defaultVisible?: GSMetric[];
+  showMA?: boolean; // میانگین متحرک ۷روزه روی کلیک (§۱.۲ — پیش‌فرض روشن در داشبورد گروه)
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(720);
@@ -314,6 +315,27 @@ export function GSCChart({
               strokeLinejoin="round"
             />
           ))}
+
+          {/* میانگین متحرک ۷روزه کلیک (§۱.۲) — خط‌چین، فقط وقتی کلیک روشن است */}
+          {showMA && visible.includes('clicks') && (() => {
+            const pts: { x: number; y: number }[] = [];
+            for (let i = 0; i < n; i++) {
+              let sum = 0, cnt = 0;
+              for (let k = Math.max(0, i - 6); k <= i; k++) { sum += series[k].c; cnt++; }
+              pts.push({ x: x(i), y: yCount(sum / cnt) });
+            }
+            return (
+              <path
+                d={smoothPath(pts, padT, padT + ih)}
+                fill="none"
+                stroke="#5F6368"
+                strokeWidth={1.5}
+                strokeDasharray="5 4"
+                strokeLinecap="round"
+                opacity={0.9}
+              />
+            );
+          })()}
 
           {/* annotations */}
           {annMarks(annotations, domain, x, padT, height, padB, showAnnotations, onAnnotationClick)}
