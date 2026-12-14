@@ -207,12 +207,15 @@ export function PageDrawer({ url, onClose }: { url: string | null; onClose: () =
 }
 
 function AnnInline({ a }: { a: Annotation }) {
+  const project = useProject();
+  const groupName = a.scope === 'group' ? project?.groups.find((g) => g.id === a.groupId)?.name : undefined;
   return (
     <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
       <span className="inline-block h-2.5 w-2.5 shrink-0 rotate-45 rounded-[2px]" style={{ background: CATEGORY_COLOR[a.category] }} />
       <span className="text-xs font-bold text-slate-800">{CATEGORY_LABEL[a.category]}</span>
       <span className="text-[10px] text-slate-400">{faDate(a.date)}</span>
       {a.scope === 'site' && <Badge tone="slate">کل سایت</Badge>}
+      {a.scope === 'group' && groupName && <Badge tone="blue">گروه: {groupName}</Badge>}
       <span className="w-full truncate text-[11px] text-slate-500">{a.note}</span>
     </span>
   );

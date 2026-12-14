@@ -1,7 +1,7 @@
 'use client';
 
-import React from 'react';
-import { ArrowDownRight, ArrowUpRight, Minus, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowDownRight, ArrowUpRight, ChevronDown, Minus, Sparkles, X } from 'lucide-react';
 import { faNum, faSignedPct, deltaView, posDeltaView } from '@/lib/calc';
 import type { DeltaView as DeltaViewT } from '@/lib/calc';
 
@@ -314,3 +314,83 @@ export function Field({ label, children }: { label: string; children: React.Reac
 }
 
 export const inputCls = 'w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition-colors placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100';
+
+// ---------- ShowMore — الگوی «متن فیدشونده» مقاله‌های طولانی ----------
+// محتوای بلند تا ارتفاع مشخصی نمایش داده می‌شود، لبه‌اش به‌نرمی محو می‌شود و
+// با دکمه «نمایش بیشتر» بقیه با انیمیشن باز می‌شود (و برعکس).
+export function ShowMore({
+  children, collapsedHeight, fadeTo = '#ffffff',
+  moreLabel = 'نمایش بیشتر', lessLabel = 'نمایش کمتر', className,
+}: {
+  children: React.ReactNode;
+  collapsedHeight: number; // px — ارتفاع حالت جمع‌شده
+  fadeTo?: string;        // رنگ پس‌زمینه‌ای که فید به سمت آن محو می‌شود
+  moreLabel?: string;
+  lessLabel?: string;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const innerRef = useRef<HTMLDivElement>(null);
+  const [maxH, setMaxH] = useState<number | null>(collapsedHeight); // null = بدون محدودیت
+  const [overflows, setOverflows] = useState(false);
+  const maxRef = useRef<number | null>(collapsedHeight);
+  maxRef.current = maxH;
+
+  // آیا محتوا از ارتفاع جمع‌شده بلندتر است؟ (فقط آن‌وقت دکمه معنا دارد)
+  useEffect(() => {
+    const el = innerRef.current;
+    if (!el) return;
+    const check = () => setOverflows(el.scrollHeight > collapsedHeight + 8);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [collapsedHeight]);
+
+  // انیمیشن باز/بسته: باز → تا scrollHeight و بعد آزادسازی؛ بسته → قفل روی ارتفاع فعلی و جمع‌شدن
+  useEffect(() => {
+    const el = innerRef.current;
+    if (!el) return;
+    if (open) {
+      setMaxH(el.scrollHeight);
+      const t = setTimeout(() => setMaxH(null), 540);
+      return () => clearTimeout(t);
+    }
+    if (maxRef.current === null) {
+      setMaxH(el.offsetHeight);
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => { raf2 = requestAnimationFrame(() => setMaxH(collapsedHeight)); });
+      return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
+    }
+    setMaxH(collapsedHeight);
+  }, [open, collapsedHeight]);
+
+  return (
+    <div className={cx('relative', className)}>
+      <div
+        ref={innerRef}
+        className="overflow-hidden transition-[max-height] duration-500 ease-in-out"
+        style={{ maxHeight: maxH === null ? undefined : maxH }}
+      >
+        {children}
+      </div>
+      {overflows && !open && (
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-[5] h-24"
+          style={{ background: `linear-gradient(to top, ${fadeTo} 8%, ${fadeTo}d9 45%, ${fadeTo}00 100%)` }}
+        />
+      )}
+      {overflows && (
+        <div className={cx('relative z-10 flex justify-center', open ? 'mt-3' : '-mt-7')}>
+          <button
+            onClick={() => setOpen((o) => !o)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs font-bold text-emerald-700 shadow-sm transition-all hover:border-emerald-300 hover:bg-emerald-50 hover:shadow"
+          >
+            {open ? lessLabel : moreLabel}
+            <ChevronDown className={cx('h-3.5 w-3.5 transition-transform duration-300', open && 'rotate-180')} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
