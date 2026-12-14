@@ -6,10 +6,10 @@ import { ArrowLeftRight, FileSpreadsheet, FolderPlus, Globe, Search, Sparkles, T
 import { useApp, useProject, newId } from '@/lib/store';
 import { SMART_META } from '@/lib/types';
 import type { Group, SmartType } from '@/lib/types';
-import { aggregate, delta, faNum, faPct, windowPair, addDays } from '@/lib/calc';
+import { aggregate, delta, faNum, faPct, faCompact, windowPair, addDays, dataEnd, faDate, pageAgg, deltaView } from '@/lib/calc';
 import { groupPages, smartMembers, cannibalization } from '@/lib/smart';
 import { clicksSeries, TrendChart } from '@/components/charts';
-import { Badge, Btn, Card, CardTitle, Delta, Field, Loader, Modal, PageHeader, TableShell, Td, Th, Tr, cx, inputCls } from '@/components/ui';
+import { Badge, Btn, Card, CardTitle, DeltaV, Field, Loader, Modal, PageHeader, TableShell, Td, Th, Tr, cx, inputCls } from '@/components/ui';
 
 const COLORS = ['#2563eb', '#ea580c', '#0891b2', '#7c3aed', '#059669', '#db2777', '#d97706', '#64748b'];
 
@@ -84,7 +84,7 @@ export default function GroupsPage() {
                   <div key={l as string} className="rounded-lg bg-slate-50 p-2">
                     <p className="text-slate-400">{l as string}</p>
                     <p className="mt-0.5 font-extrabold tabular-nums text-slate-800">{v as string}</p>
-                    {i === 0 && <Delta v={d} size="xs" />}
+                    {i === 0 && <DeltaV view={deltaView(a.clicks, b.clicks)} size="xs" />}
                   </div>
                 ))}
               </div>
@@ -168,21 +168,53 @@ export default function GroupsPage() {
 function CompareBody({ project, a, b, cur, prev, today }: {
   project: ReturnType<typeof useProject>; a: Group; b: Group; cur: [string, string]; prev: [string, string]; today: string;
 }) {
+  const [mode, setMode] = useState<'abs' | 'idx'>('abs');
+  const E = dataEnd(today);
   const pagesA = groupPages(project!, a, today);
   const pagesB = groupPages(project!, b, today);
   const aggA = aggregate(pagesA, cur[0], cur[1]);
   const aggB = aggregate(pagesB, cur[0], cur[1]);
   const prevA = aggregate(pagesA, prev[0], prev[1]);
   const prevB = aggregate(pagesB, prev[0], prev[1]);
-  const series = (pages: typeof pagesA) => clicksSeries(pages, addDays(today, -89), addDays(today, 1));
+  const series = (pages: typeof pagesA) => clicksSeries(pages, addDays(E, -89), addDays(E, 1));
+
+  // §۱.۳: هشدار همپوشانی — «X٪ از صفحات این دو گروه مشترک است»
+  const setA = new Set(pagesA.map((p) => p.url));
+  const shared = pagesB.filter((p) => setA.has(p.url)).length;
+  const overlapPct = pagesA.length > 0 ? shared / pagesA.length : 0;
+
+  // حالت ایندکس‌شده: روز اول = ۱۰۰ — گروه‌های با حجم متفاوت قابل مقایسه می‌شوند (§۱.۳)
+  const mkPoints = (pages: typeof pagesA) => {
+    const raw = series(pages);
+    if (mode === 'abs') return raw;
+    const base = raw[0]?.v || 1;
+    return raw.map((pt) => ({ d: pt.d, v: (pt.v / base) * 100 }));
+  };
+
+  // «کلیک به ازای هر صفحه» — نرمال‌سازی اندازه گروه (§۱.۳)
+  const activeA = pagesA.filter((p) => pageAgg(p, cur[0], cur[1]).impressions >= 1).length || 1;
+  const activeB = pagesB.filter((p) => pageAgg(p, cur[0], cur[1]).impressions >= 1).length || 1;
 
   return (
     <div className="mt-4">
+      {shared > 0 && (
+        <div className="mb-3 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2 text-[11px] font-bold text-amber-800">
+          هشدار همپوشانی: {faNum(Math.round(overlapPct * 100))}٪ از صفحات این دو گروه مشترک است — مقایسه را با احتیاط تفسیر کنید.
+        </div>
+      )}
+      <div className="mb-3 flex items-center justify-between">
+        <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+          <button onClick={() => setMode('abs')} className={cx('rounded-lg px-3 py-1 text-[11px] font-bold', mode === 'abs' ? 'bg-white shadow-sm' : 'text-slate-500')}>مقدار مطلق</button>
+          <button onClick={() => setMode('idx')} className={cx('rounded-lg px-3 py-1 text-[11px] font-bold', mode === 'idx' ? 'bg-white shadow-sm' : 'text-slate-500')}>ایندکس‌شده (روز اول = ۱۰۰)</button>
+        </div>
+        <span className="text-[10px] font-bold text-slate-400">داده تا {faDate(E)}</span>
+      </div>
       <TrendChart
         height={240}
+        valueFmt={mode === 'idx' ? (x: number) => faNum(Math.round(x)) : faCompact}
         lines={[
-          { name: a.name, color: a.color ?? '#2563eb', points: series(pagesA) },
-          { name: b.name, color: b.color ?? '#ea580c', points: series(pagesB) },
+          { name: a.name, color: a.color ?? '#2563eb', points: mkPoints(pagesA) },
+          { name: b.name, color: b.color ?? '#ea580c', points: mkPoints(pagesB) },
         ]}
       />
       <div className="mt-4">
@@ -201,11 +233,12 @@ function CompareBody({ project, a, b, cur, prev, today }: {
             { l: 'ایمپرشن', va: aggA.impressions, vb: aggB.impressions, da: delta(aggA.impressions, prevA.impressions), db: delta(aggB.impressions, prevB.impressions), fmt: faNum },
             { l: 'CTR', va: aggA.ctr, vb: aggB.ctr, da: delta(aggA.ctr, prevA.ctr), db: delta(aggB.ctr, prevB.ctr), fmt: (x: number) => faPct(x) },
             { l: 'میانگین پوزیشن', va: aggA.position ?? 0, vb: aggB.position ?? 0, da: undefined, db: undefined, fmt: (x: number) => faNum(x, 1) },
+            { l: 'کلیک به ازای هر صفحه', va: aggA.clicks / activeA, vb: aggB.clicks / activeB, da: undefined, db: undefined, fmt: (x: number) => faNum(x, 1) },
           ].map((row) => (
             <Tr key={row.l}>
               <Td className="font-semibold">{row.l}</Td>
-              <Td className="tabular-nums"><b>{row.fmt(row.va)}</b> {row.da !== undefined && <Delta v={row.da} size="xs" />}</Td>
-              <Td className="tabular-nums"><b>{row.fmt(row.vb)}</b> {row.db !== undefined && <Delta v={row.db} size="xs" />}</Td>
+              <Td className="tabular-nums"><b>{row.fmt(row.va)}</b> {row.da !== undefined && <DeltaV view={deltaViewFromRaw(row.da)} size="xs" />}</Td>
+              <Td className="tabular-nums"><b>{row.fmt(row.vb)}</b> {row.db !== undefined && <DeltaV view={deltaViewFromRaw(row.db)} size="xs" />}</Td>
               <Td>
                 <span className={cx('rounded-lg px-2 py-0.5 text-[11px] font-bold', row.va >= row.vb ? 'bg-blue-50 text-blue-700' : 'bg-orange-50 text-orange-700')}>
                   {row.va >= row.vb ? a.name : b.name}
@@ -218,6 +251,11 @@ function CompareBody({ project, a, b, cur, prev, today }: {
       </div>
     </div>
   );
+}
+
+// Δ خام (عدد اعشاری ±) → DeltaV (قواعد نمایش §۰.۳)
+function deltaViewFromRaw(d: number) {
+  return { kind: 'pct' as const, v: d };
 }
 
 // ------------------------------------------------------------------
@@ -253,7 +291,7 @@ function CreateGroupModal({ open, onClose }: { open: boolean; onClose: () => voi
     if (tab === 'manual') {
       const all = Array.from(new Set([...selected, ...pasteUrls]));
       if (!name.trim() || all.length === 0) return;
-      const group: Group = { id, name: name.trim(), kind: 'manual', pageIds: all, createdAt: today, color, note: note.trim() || undefined };
+          const group: Group = { id, name: name.trim(), kind: 'manual', pageIds: all, createdAt: today, color, note: note.trim() || undefined };
       dispatch({ type: 'ADD_GROUP', group });
     } else {
       if (!name.trim() || !rule.trim() || matched.length === 0) return;
