@@ -1,8 +1,9 @@
 'use client';
 
 import React from 'react';
-import { ArrowDownRight, ArrowUpRight, Minus, X } from 'lucide-react';
-import { faNum, faSignedPct } from '@/lib/calc';
+import { ArrowDownRight, ArrowUpRight, Minus, Sparkles, X } from 'lucide-react';
+import { faNum, faSignedPct, deltaView, posDeltaView } from '@/lib/calc';
+import type { DeltaView as DeltaViewT } from '@/lib/calc';
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(' ');
@@ -59,6 +60,48 @@ export function PosDelta({ cur, prev, size = 'sm' }: { cur: number | null; prev:
     <span className={cx('inline-flex items-center gap-0.5 font-semibold tabular-nums', improved ? 'text-emerald-600' : 'text-rose-600', cls)}>
       <Icon className={size === 'md' ? 'h-4 w-4' : 'h-3 w-3'} strokeWidth={2.5} />
       {faNum(Math.abs(d), 1)}
+    </span>
+  );
+}
+
+// ---------- DeltaV: نمایش Δ طبق §۰.۳ ----------
+// prev=0 و cur>0 ← «جدید» (بدون درصد)؛ هر دو صفر ← «—»؛ پوزیشن: اختلاف رتبه با رنگ وارونه
+export function DeltaV({ view, size = 'sm' }: { view: DeltaViewT; size?: 'xs' | 'sm' | 'md' }) {
+  const cls = size === 'md' ? 'text-sm' : size === 'xs' ? 'text-[10px]' : 'text-xs';
+  const icon = size === 'md' ? 'h-4 w-4' : 'h-3 w-3';
+  if (view.kind === 'new') {
+    return (
+      <span className={cx('inline-flex items-center gap-0.5 font-bold tabular-nums text-emerald-600', cls)}>
+        <Sparkles className={icon} strokeWidth={2.5} />
+        جدید
+      </span>
+    );
+  }
+  if (view.kind === 'none') {
+    return <span className={cx('inline-flex items-center font-semibold tabular-nums text-slate-300', cls)}>—</span>;
+  }
+  if (view.kind === 'pos') {
+    const improved = view.d < -0.05;
+    const worsened = view.d > 0.05;
+    if (!improved && !worsened) {
+      return <span className={cx('inline-flex items-center gap-0.5 font-semibold tabular-nums text-slate-400', cls)}><Minus className={icon} strokeWidth={2.5} />{faNum(0, 1)}</span>;
+    }
+    const Icon = improved ? ArrowDownRight : ArrowUpRight;
+    return (
+      <span className={cx('inline-flex items-center gap-0.5 font-semibold tabular-nums', improved ? 'text-emerald-600' : 'text-rose-600', cls)} title="کاهش پوزیشن (رتبه عددی) = بهبود">
+        <Icon className={icon} strokeWidth={2.5} />
+        {faNum(Math.abs(view.d), 1)} رتبه
+      </span>
+    );
+  }
+  const v = view.v;
+  const good = v > 0;
+  const color = v > 0.005 ? (good ? 'text-emerald-600' : 'text-rose-600') : v < -0.005 ? (good ? 'text-emerald-600' : 'text-rose-600') : 'text-slate-400';
+  const Icon = v > 0.005 ? ArrowUpRight : v < -0.005 ? ArrowDownRight : Minus;
+  return (
+    <span className={cx('inline-flex items-center gap-0.5 font-semibold tabular-nums', color, cls)}>
+      <Icon className={icon} strokeWidth={2.5} />
+      {faSignedPct(v)}
     </span>
   );
 }
@@ -211,7 +254,7 @@ export function EmptyState({ icon, title, sub }: { icon?: React.ReactNode; title
 }
 
 // ---------- PageHeader ----------
-export function PageHeader({ title, sub, actions }: { title: string; sub?: string; actions?: React.ReactNode }) {
+export function PageHeader({ title, sub, actions }: { title: React.ReactNode; sub?: React.ReactNode; actions?: React.ReactNode }) {
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
       <div>
