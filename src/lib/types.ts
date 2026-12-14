@@ -83,6 +83,8 @@ export type Annotation = {
   note: string;
   source: 'user' | 'wp' | 'task';
   taskRef?: string;
+  isMinor?: boolean;       // تغییرات کوچک — بدون Review و گزارش اثر
+  includeInImpact?: boolean; // اگر false، در گزارش اثر لحاظ نمی‌شود
 };
 
 export type AlertType = 'drop_sudden' | 'decay' | 'deindex' | 'tech' | 'ctr' | 'money';
@@ -103,15 +105,33 @@ export type Alert = {
 export type TaskStatus = 'todo' | 'doing' | 'done' | 'verified';
 export type Priority = 'urgent' | 'high' | 'medium' | 'low';
 
+export type TaskGoalMetric = 'clicks' | 'ctr' | 'position' | 'impressions';
+export type TaskGoal = {
+  metric: TaskGoalMetric;
+  direction: 'up' | 'down';
+  target: number; // واحد: کلیک/ایمپرشن عدد خام؛ CTR عدد بین ۰ و ۱؛ پوزیشن رتبه
+  label?: string;
+};
+
 export type MetricSnapshot = { clicks: number; impressions: number; ctr: number; position: number | null };
+
+export type VerifyVerdict = 'success' | 'partial' | 'fail' | 'unclear';
 
 export type VerifyReport = {
   checkedAt: string;
-  verdict: 'success' | 'partial' | 'fail';
+  verdict: VerifyVerdict;
   before: MetricSnapshot;
   after: MetricSnapshot;
   controlDelta: number; // site delta % in the same window
   note?: string;
+  // پرچم‌های موتور جدید (اختیاری — داده‌های seed قدیمی بدون این‌ها هم کار می‌کنند)
+  adjustedLift?: number | null;
+  incrementalClicks?: number | null;
+  confidence?: 'high' | 'medium' | 'low' | 'none';
+  progress?: number | null; // ۰ تا ۱+ — درصد طی‌شدن مسیر baseline → target
+  goal?: TaskGoal;
+  n?: number;
+  skip?: number;
 };
 
 export type Task = {
@@ -128,9 +148,11 @@ export type Task = {
   groupId?: string;
   queries?: string[];
   metrics?: MetricSnapshot; // snapshot at creation
+  goal?: TaskGoal; // هدف قابل اندازه‌گیری — پیش‌فرض بر اساس منبع تسک
   source: 'alert' | 'page' | 'manual' | 'smart';
   alertRef?: string;
   verifyReport?: VerifyReport;
+  doneNote?: string; // یادداشت اختیاری هنگام علامت‌زدن انجام‌شده
 };
 
 export type WpTaxonomy = {
@@ -139,6 +161,74 @@ export type WpTaxonomy = {
   count: number;
   syncedGroup?: string;
 };
+
+// ---------- آستانه‌های قابل تنظیم (⚙️) — طبق مستند عملکردی، هیچ عددی hard-code نمی‌شود ----------
+export type Thresholds = {
+  // گروه‌های هوشمند
+  growingMinClicks: number;       // ۲۰ — حداقل کلیک L28 برای «در حال رشد»
+  growingMinPct: number;          // ۰٫۳ — حداقل Δ٪
+  growingMinDeltaClicks: number;  // ۱۰ — حداقل Δclicks مطلق
+  decayBaseClicks: number;        // ۳۰ — حداقل کلیک P28 در افت سریع
+  decayPct: number;               // ۰٫۲۵ — حداقل افت درصدی
+  decayMaturityDays: number;      // ۶۰ — صفحات جوان‌تر از این، مستثنا از افت
+  decaySlope: number;             // ۰٫۲۵ رتبه/هفته
+  decayR2: number;                // ۰٫۵
+  decayRankDrop: number;          // ۳ رتبه — اختلاف ۳ هفته اول/آخر
+  potentialMinImpr: number;       // ۳۰۰ — حداقل ایمپرشن L28
+  potentialCtrFactor: number;     // ۰٫۷ — CTR < 0.7 × ExpectedCTR
+  strikingMinImpr: number;        // ۵۰ — حداقل ایمپرشن کوئری هدف
+  strikingPosMin: number;         // ۱۱
+  strikingPosMax: number;         // ۲۰
+  zombieMaxClicks: number;        // ۵ در ۶۰ روز
+  zombieMinAgeDays: number;       // ۹۰ روز
+  // آلارم‌ها
+  suddenDropPct: number;          // ۰٫۲۰
+  suddenBase: number;             // ۱۰۰ — حداقل کلیک دوره قبل
+  suddenDeepPct: number;          // ۰٫۴۰ — مرز بحرانی
+  ctrMinImpr: number;             // ۱۰۰۰
+  ctrMaxCtr: number;              // ۰٫۰۱
+  ctrMaxPos: number;              // ۱۰ — بدون این شرط صفحه‌های ۲ نویز می‌سازند
+  // گزارش اثر و تأیید تسک
+  impactDefaultN: number;         // ۱۴ روز
+  impactDefaultSkip: number;      // ۰ روز
+  verifyN: number;                // ۲۸ روز (چرخه تأیید تسک)
+  verifySkip: number;             // ۲ روز
+  noiseMinWindows: number;        // ۳ پنجره تاریخی برای محاسبه σ
+};
+
+export const DEFAULT_THRESHOLDS: Thresholds = {
+  growingMinClicks: 20,
+  growingMinPct: 0.30,
+  growingMinDeltaClicks: 10,
+  decayBaseClicks: 30,
+  decayPct: 0.25,
+  decayMaturityDays: 60,
+  decaySlope: 0.25,
+  decayR2: 0.5,
+  decayRankDrop: 3,
+  potentialMinImpr: 300,
+  potentialCtrFactor: 0.7,
+  strikingMinImpr: 50,
+  strikingPosMin: 11,
+  strikingPosMax: 20,
+  zombieMaxClicks: 5,
+  zombieMinAgeDays: 90,
+  suddenDropPct: 0.20,
+  suddenBase: 100,
+  suddenDeepPct: 0.40,
+  ctrMinImpr: 1000,
+  ctrMaxCtr: 0.01,
+  ctrMaxPos: 10,
+  impactDefaultN: 14,
+  impactDefaultSkip: 0,
+  verifyN: 28,
+  verifySkip: 2,
+  noiseMinWindows: 3,
+};
+
+export function getThresholds(project: { thresholds?: Partial<Thresholds> } | null | undefined): Thresholds {
+  return { ...DEFAULT_THRESHOLDS, ...(project?.thresholds ?? {}) };
+}
 
 export type Project = {
   id: string;
@@ -150,6 +240,7 @@ export type Project = {
   annotations: Annotation[];
   alerts: Alert[];
   tasks: Task[];
+  thresholds?: Partial<Thresholds>; // ⚙️ قابل تغییر از تنظیمات — طبق مستند هیچ آستانه‌ای hard-code نیست
   gsc: { property: string; connected: true; lastSync: string };
   wp: {
     connected: boolean;

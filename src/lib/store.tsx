@@ -19,12 +19,13 @@ type Action =
   | { type: 'DELETE_ANNOTATION'; id: string }
   | { type: 'ADD_TASK'; task: Task }
   | { type: 'UPDATE_TASK'; id: string; patch: Partial<Task> }
-  | { type: 'MOVE_TASK'; id: string; status: TaskStatus }
+  | { type: 'MOVE_TASK'; id: string; status: TaskStatus; doneAt?: string; doneNote?: string }
   | { type: 'DELETE_TASK'; id: string }
-  | { type: 'MARK_TASK_DONE'; id: string }
+  | { type: 'MARK_TASK_DONE'; id: string; doneAt?: string; doneNote?: string }
   | { type: 'SET_TASK_VERIFY'; id: string; verify: Task['verifyReport'] }
   | { type: 'DISMISS_ALERT'; id: string }
   | { type: 'RESTORE_ALERT'; id: string }
+  | { type: 'UPDATE_PROJECT'; patch: Record<string, unknown> }
   | { type: 'RESET' };
 
 function reducer(state: AppState, action: Action): AppState {
@@ -55,18 +56,29 @@ function reducer(state: AppState, action: Action): AppState {
       let task: Task | undefined;
       const tasks = p.tasks.map((t) => {
         if (t.id !== action.id) return t;
-        task = { ...t, status: action.status, doneAt: action.status === 'done' && t.status !== 'done' ? todayISO() : t.status === 'done' ? undefined : t.doneAt };
+        // §۶.۳: تاریخ واقعی اعمال تغییر (پیش‌فرض امروز؛ قابل تغییر تا ۳۰ روز قبل)
+        const doneAt = action.status === 'done' && t.status !== 'done'
+          ? (action.doneAt ?? todayISO())
+          : t.status === 'done' ? t.doneAt : undefined;
+        task = {
+          ...t,
+          status: action.status,
+          doneAt,
+          doneNote: action.doneNote ?? t.doneNote,
+          verifyReport: action.status !== 'done' && action.status !== 'verified' ? undefined : t.verifyReport,
+        };
         return task;
       });
       if (task && action.status === 'done' && p.annotations.every((a) => a.taskRef !== t_id(action.id))) {
-        // verification loop: auto annotation
+        // §۶.۳: سیستم خودکار یک Annotation با source=task، دسته = نوع تسک،
+        // scope = linked URLs و تاریخ = actual_change_date می‌سازد (دوطرفه)
         const ann: Annotation = {
           id: `an-${Math.random().toString(36).slice(2, 8)}`,
           scope: task.pageUrl ? 'page' : 'site',
           pageUrl: task.pageUrl,
-          date: todayISO(),
+          date: task.doneAt ?? todayISO(),
           category: 'task',
-          note: `انجام تسک: ${task.title}`,
+          note: `انجام تسک: ${task.title}${task.doneNote ? ` — ${task.doneNote}` : ''}`,
           source: 'task',
           taskRef: action.id,
         };
@@ -75,13 +87,14 @@ function reducer(state: AppState, action: Action): AppState {
       return { ...p, tasks };
     });
     case 'DELETE_TASK': return updateProject((p) => ({ ...p, tasks: p.tasks.filter((t) => t.id !== action.id) }));
-    case 'MARK_TASK_DONE': return reducer(state, { type: 'MOVE_TASK', id: action.id, status: 'done' });
+    case 'MARK_TASK_DONE': return reducer(state, { type: 'MOVE_TASK', id: action.id, status: 'done', doneAt: action.doneAt, doneNote: action.doneNote });
     case 'SET_TASK_VERIFY': return updateProject((p) => ({
       ...p,
       tasks: p.tasks.map((t) => (t.id === action.id ? { ...t, verifyReport: action.verify ?? undefined, status: 'verified' } : t)),
     }));
     case 'DISMISS_ALERT': return updateProject((p) => ({ ...p, alerts: p.alerts.map((a) => (a.id === action.id ? { ...a, dismissed: true } : a)) }));
     case 'RESTORE_ALERT': return updateProject((p) => ({ ...p, alerts: p.alerts.map((a) => (a.id === action.id ? { ...a, dismissed: false } : a)) }));
+    case 'UPDATE_PROJECT': return updateProject((p) => ({ ...p, ...action.patch }));
     case 'RESET': return makeSeed();
     default: return state;
   }
