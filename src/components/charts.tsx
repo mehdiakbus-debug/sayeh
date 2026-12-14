@@ -166,12 +166,14 @@ const verticalHoverLinePlugin: Plugin<'line'> = {
   },
 };
 
+type AnnHit = { x: number; y: number; ann: Annotation };
+
 function annPlugin(annotations: Annotation[], domain: string[], onAnnotationClick?: (a: Annotation) => void): Plugin<'line'> {
   return {
     id: 'annMarks',
     afterDatasetsDraw(chart) {
       if (!annotations.length) return;
-      const { ctx, chartArea: { top }, scales } = chart;
+      const { ctx, chartArea: { top, bottom }, scales } = chart;
       const xs = scales.x as unknown as { getPixelForValue: (v: number) => number };
       const marks = annotations
         .map((a) => {
@@ -184,6 +186,8 @@ function annPlugin(annotations: Annotation[], domain: string[], onAnnotationClic
           return { a, idx };
         })
         .filter(Boolean) as { a: Annotation; idx: number }[];
+      if (!marks.length) { (chart as unknown as { $annHits?: AnnHit[] }).$annHits = []; return; }
+      // اگر چند نشانگر روی روزهای مجاور افتادند، پله‌پله پایین‌تر می‌روند تا روی هم نیفتند
       const placed: { idx: number; tier: number }[] = [];
       for (const m of marks) {
         let tier = 0;
@@ -192,33 +196,56 @@ function annPlugin(annotations: Annotation[], domain: string[], onAnnotationClic
         }
         placed.push({ idx: m.idx, tier });
       }
+      const hits: AnnHit[] = [];
       marks.forEach(({ a, idx }, i) => {
-        const tier = placed[i].tier;
+        const tier = Math.min(placed[i].tier, 3);
         const x = xs.getPixelForValue(idx);
         if (!Number.isFinite(x)) return;
-        const y = top - 8 - tier * 13;
+        const y = top + 15 + tier * 17;
+        // خط‌چین راهنما از نشانگر تا پایین نمودار
         ctx.save();
         ctx.strokeStyle = CATEGORY_COLOR[a.category];
-        ctx.globalAlpha = 0.55;
+        ctx.globalAlpha = 0.45;
         ctx.setLineDash([2, 3]);
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(x, chart.chartArea.bottom);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.globalAlpha = 1;
-        ctx.translate(x, y - 5.5);
-        ctx.rotate(Math.PI / 4);
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = CATEGORY_COLOR[a.category];
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.rect(-5.5, -5.5, 11, 11);
-        ctx.fill();
+        ctx.moveTo(x, y + 8);
+        ctx.lineTo(x, bottom);
         ctx.stroke();
         ctx.restore();
+        // نشانگر لوزی: زمینه سفید + قاب رنگ دسته — همیشه داخل ناحیه نمودار
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(Math.PI / 4);
+        ctx.shadowColor = 'rgba(60, 64, 67, 0.28)';
+        ctx.shadowBlur = 4;
+        ctx.shadowOffsetY = 1;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.rect(-6.5, -6.5, 13, 13);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+        ctx.strokeStyle = CATEGORY_COLOR[a.category];
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.restore();
+        hits.push({ x, y, ann: a });
       });
+      (chart as unknown as { $annHits?: AnnHit[] }).$annHits = hits;
+    },
+    // کلیک دقیق روی خود نشانگر (نه فقط روی نقطه‌های داده)
+    afterEvent(chart, args) {
+      if (!onAnnotationClick) return;
+      const evt = (args as unknown as { event?: { type: string; x: number; y: number } }).event;
+      if (!evt || evt.type !== 'click') return;
+      const hits = (chart as unknown as { $annHits?: AnnHit[] }).$annHits ?? [];
+      for (const h of hits) {
+        if (Math.abs(evt.x - h.x) <= 11 && Math.abs(evt.y - h.y) <= 11) {
+          onAnnotationClick(h.ann);
+          return;
+        }
+      }
     },
   };
 }
