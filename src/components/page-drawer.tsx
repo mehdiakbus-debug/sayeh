@@ -5,11 +5,11 @@ import { ExternalLink, Globe, PenLine, Plus, Tag as TagIcon, X, Zap } from 'luci
 import type { Annotation, Page } from '@/lib/types';
 import { CATEGORY_COLOR, CATEGORY_LABEL } from '@/lib/types';
 import { useApp, useProject } from '@/lib/store';
-import { pageAgg, aggregate, delta, faDate, faNum, faPct, windowPair } from '@/lib/calc';
+import { pageAgg, aggregate, faDate, faNum, faPct, windowPair, dataEnd, deltaView } from '@/lib/calc';
 import { GSCChart } from '@/components/charts';
 import { AnnotationEffect, AnnotationForm, EffectModal } from '@/components/annotation';
 import { CreateTaskModal } from '@/components/task';
-import { Badge, Btn, Delta, Modal, PosDelta, TableShell, Td, Th, Tr, cx } from '@/components/ui';
+import { Badge, Btn, DeltaV, Modal, PosDelta, TableShell, Td, Th, Tr, cx } from '@/components/ui';
 
 export function PageDrawer({ url, onClose }: { url: string | null; onClose: () => void }) {
   const { state, today } = useApp();
@@ -29,7 +29,6 @@ export function PageDrawer({ url, onClose }: { url: string | null; onClose: () =
 
   if (!project || !url || !page || !agg || !prevAgg || !siteEx || !siteExPrev) return null;
   const pageAnn = project.annotations.filter((a) => a.pageUrl === url || a.scope === 'site');
-  const siteDelta = delta(siteEx.clicks, siteExPrev.clicks);
 
   return (
     <>
@@ -64,29 +63,37 @@ export function PageDrawer({ url, onClose }: { url: string | null; onClose: () =
           </div>
 
           <div className="space-y-4 p-5">
-            {/* KPIs */}
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              {[
-                { l: 'کلیک', v: faNum(agg.clicks), d: delta(agg.clicks, prevAgg.clicks) },
-                { l: 'ایمپرشن', v: faNum(agg.impressions), d: delta(agg.impressions, prevAgg.impressions) },
-                { l: 'CTR', v: faPct(agg.ctr), d: delta(agg.ctr, prevAgg.ctr) },
-              ].map((k) => (
-                <div key={k.l} className="rounded-xl border border-slate-200 bg-white p-3">
-                  <p className="text-[11px] text-slate-500">{k.l} <span className="text-[9px]">({faNum(period)} روز)</span></p>
-                  <div className="mt-1 flex items-baseline gap-1.5">
-                    <span className="text-lg font-extrabold tabular-nums text-slate-900">{k.v}</span>
-                    <Delta v={k.d} size="xs" />
-                  </div>
-                </div>
-              ))}
-              <div className="rounded-xl border border-slate-200 bg-white p-3">
-                <p className="text-[11px] text-slate-500">پوزیشن <span className="text-[9px]">({faNum(period)} روز)</span></p>
-                <div className="mt-1 flex items-baseline gap-1.5">
-                  <span className="text-lg font-extrabold tabular-nums text-slate-900">{agg.position != null ? faNum(agg.position, 1) : '—'}</span>
-                  <PosDelta cur={agg.position} prev={prevAgg.position} size="xs" />
-                </div>
+          {/* KPIs — §۰.۳: «جدید» بدون درصد؛ «—» وقتی هر دو صفر؛ پوزیشن با اختلاف رتبه */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <p className="text-[11px] text-slate-500">کلیک <span className="text-[9px]">({faNum(period)} روز)</span></p>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="text-lg font-extrabold tabular-nums text-slate-900">{faNum(agg.clicks)}</span>
+                <DeltaV view={deltaView(agg.clicks, prevAgg.clicks)} size="xs" />
               </div>
             </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <p className="text-[11px] text-slate-500">ایمپرشن <span className="text-[9px]">({faNum(period)} روز)</span></p>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="text-lg font-extrabold tabular-nums text-slate-900">{faNum(agg.impressions)}</span>
+                <DeltaV view={deltaView(agg.impressions, prevAgg.impressions)} size="xs" />
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <p className="text-[11px] text-slate-500">CTR <span className="text-[9px]">({faNum(period)} روز)</span></p>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="text-lg font-extrabold tabular-nums text-slate-900">{faPct(agg.ctr)}</span>
+                <DeltaV view={deltaView(agg.ctr, prevAgg.ctr)} size="xs" />
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <p className="text-[11px] text-slate-500">پوزیشن <span className="text-[9px]">({faNum(period)} روز)</span></p>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="text-lg font-extrabold tabular-nums text-slate-900">{agg.position != null ? faNum(agg.position, 1) : '—'}</span>
+                <PosDelta cur={agg.position} prev={prevAgg.position} size="xs" />
+              </div>
+            </div>
+          </div>
 
             {/* site control hint */}
             <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
@@ -95,9 +102,9 @@ export function PageDrawer({ url, onClose }: { url: string | null; onClose: () =
                 مقایسه با بقیه سایت در همین دوره:
               </span>
               <span className="flex items-center gap-3 text-[11px] text-slate-500">
-                این صفحه <Delta v={delta(agg.clicks, prevAgg.clicks)} size="xs" />
+                این صفحه <DeltaV view={deltaView(agg.clicks, prevAgg.clicks)} size="xs" />
                 <span className="text-slate-300">|</span>
-                بقیه سایت <Delta v={siteDelta} size="xs" />
+                بقیه سایت <DeltaV view={deltaView(siteEx.clicks, siteExPrev.clicks)} size="xs" />
               </span>
             </div>
 
@@ -112,7 +119,7 @@ export function PageDrawer({ url, onClose }: { url: string | null; onClose: () =
               </div>
               <GSCChart
                 pages={[page]}
-                today={today}
+                today={dataEnd(today)}
                 annotations={pageAnn}
                 showAnnotations={showAnn}
                 onAnnotationClick={(a) => setEffectAnn(a)}
@@ -124,6 +131,7 @@ export function PageDrawer({ url, onClose }: { url: string | null; onClose: () =
             <div className="rounded-2xl border border-slate-200 bg-white p-4">
               <p className="mb-2 flex items-center gap-1.5 text-[13px] font-bold text-slate-700">
                 <TagIcon className="h-4 w-4 text-slate-400" /> برترین کوئری‌ها (۲۸ روز اخیر)
+                <span className="ms-auto text-[10px] font-bold text-slate-400">داده تا {faDate(dataEnd(today))}</span>
               </p>
               <TableShell>
                 <thead className="bg-slate-50/60">
