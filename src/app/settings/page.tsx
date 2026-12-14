@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Check, Database, FileText, Globe, Link2, Plug, RefreshCw, Table2, Undo2, User } from 'lucide-react';
+import { Check, Database, FileText, Gauge, Globe, Link2, Plug, RefreshCw, RotateCcw, Save, Table2, Undo2, User } from 'lucide-react';
 import { useApp, useProject } from '@/lib/store';
 import { faDate, faNum } from '@/lib/calc';
-import { CATEGORY_COLOR, CATEGORY_LABEL } from '@/lib/types';
-import { Badge, Btn, Card, CardTitle, Loader, PageHeader, TableShell, Td, Th, Tr, cx } from '@/components/ui';
+import { CATEGORY_COLOR, CATEGORY_LABEL, DEFAULT_THRESHOLDS, getThresholds } from '@/lib/types';
+import type { Thresholds } from '@/lib/types';
+import { Badge, Btn, Card, CardTitle, Loader, PageHeader, TableShell, Td, Th, Tr, cx, inputCls } from '@/components/ui';
 
 export default function SettingsPage() {
   const { state, dispatch } = useApp();
@@ -121,6 +122,9 @@ export default function SettingsPage() {
         </Card>
       </div>
 
+      {/* ⚙️ آستانه‌ها — طبق مستند عملکردی: هر عدد پیش‌فرض (Threshold) در تنظیمات پروژه قابل تغییر است و در کد hard-code نمی‌شود */}
+      <ThresholdsCard />
+
       {/* field mapping */}
       <Card className="mt-4">
         <CardTitle sub="فیلدهایی که از وردپرس و Yoast/Rank Math خوانده می‌شوند و به هر صفحه چسبیده‌اند">
@@ -177,5 +181,127 @@ export default function SettingsPage() {
         نسخه دمو — داده‌های سرچ کنسول و وردپرس شبیه‌سازی شده‌اند تا جریان کار محصول قابل ارزیابی باشد.
       </p>
     </div>
+  );
+}
+
+// ==========================================================================
+// ⚙️ آستانه‌های قابل تنظیم (§ مستند عملکردی):
+// «هر عدد پیش‌فرض (Threshold) در تنظیمات پروژه قابل تغییر است. با علامت ⚙️ مشخص شده‌اند
+// و باید در کد hard-code نشوند.»
+// ==========================================================================
+type ThField = {
+  key: keyof Thresholds;
+  label: string;
+  unit: 'int' | 'pct' | 'frac' | 'rank';
+  help: string;
+};
+
+const TH_FIELDS: { group: string; fields: ThField[] }[] = [
+  {
+    group: 'گروه‌های هوشمند (§۱.۶)',
+    fields: [
+      { key: 'growingMinClicks', label: 'در حال رشد — حداقل کلیک L28', unit: 'int', help: 'شرط: clicks(L28) ≥ این عدد' },
+      { key: 'growingMinPct', label: 'در حال رشد — حداقل Δ٪', unit: 'pct', help: 'Δ% ≥ + این عدد نسبت به P28' },
+      { key: 'growingMinDeltaClicks', label: 'در حال رشد — حداقل Δclicks', unit: 'int', help: 'اختلاف مطلق کلیک ≥ این عدد' },
+      { key: 'decayBaseClicks', label: 'افت سریع — حداقل کلیک P28', unit: 'int', help: 'clicks(P28) ≥ این عدد و Δ% ≤ −آستانه افت' },
+      { key: 'decayPct', label: 'افت — حداقل افت درصدی', unit: 'pct', help: 'برای شرط الف و افت کل سه‌پنجره‌ای' },
+      { key: 'decaySlope', label: 'افت تدریجی — شیب (رتبه/هفته)', unit: 'frac', help: 'شیب رگرسیون خطی ≥ این عدد' },
+      { key: 'decayR2', label: 'افت تدریجی — R²', unit: 'frac', help: 'روند واقعی است نه نوسان' },
+      { key: 'decayRankDrop', label: 'افت تدریجی — اختلاف رتبه', unit: 'rank', help: 'میانگین ۳ هفته اول − ۳ هفته آخر ≥ این عدد' },
+      { key: 'potentialMinImpr', label: 'پتانسیل بالا — حداقل ایمپرشن', unit: 'int', help: 'impressions(L28) ≥ این عدد' },
+      { key: 'potentialCtrFactor', label: 'پتانسیل بالا — ضریب CTR', unit: 'frac', help: 'CTR < ضریب × ExpectedCTR(position)' },
+      { key: 'strikingMinImpr', label: 'Striking — حداقل ایمپرشن کوئری', unit: 'int', help: 'کوئری ۱۱–۲۰ با impr ≥ این عدد' },
+      { key: 'zombieMaxClicks', label: 'زامبی — سقف کلیک ۶۰روزه', unit: 'int', help: 'clicks(60d) < این عدد' },
+      { key: 'zombieMinAgeDays', label: 'زامبی — حداقل سن صفحه', unit: 'int', help: 'صفحات جوان‌تر از این، مستثنا' },
+    ],
+  },
+  {
+    group: 'آلارم‌ها (§۵)',
+    fields: [
+      { key: 'suddenDropPct', label: 'افت ناگهانی — آستانه افت', unit: 'pct', help: 'Δclicks(7d) ≤ − این عدد (با prev ≥ حد پایه)' },
+      { key: 'suddenBase', label: 'افت ناگهانی — حد پایه کلیک', unit: 'int', help: 'clicks_prev ≥ این عدد' },
+      { key: 'suddenDeepPct', label: 'افت ناگهانی — مرز بحرانی', unit: 'pct', help: 'افت بیشتر از این عدد ← قرمز (بحرانی)' },
+      { key: 'ctrMinImpr', label: 'هشدار CTR — حداقل ایمپرشن', unit: 'int', help: 'impressions(28d) ≥ این عدد' },
+      { key: 'ctrMaxCtr', label: 'هشدار CTR — سقف CTR', unit: 'pct', help: 'CTR < این عدد (با پوزیشن ≤ حد)' },
+      { key: 'ctrMaxPos', label: 'هشدار CTR — سقف پوزیشن', unit: 'rank', help: 'بدون این شرط، صفحات صفحه ۲ نویز می‌سازند' },
+    ],
+  },
+  {
+    group: 'گزارش اثر و تأیید تسک (§۳.۳ و §۶.۳)',
+    fields: [
+      { key: 'impactDefaultN', label: 'گزارش اثر — پنجره پیش‌فرض N', unit: 'int', help: 'N ∈ {۷، ۱۴، ۲۸}؛ پیش‌فرض ۱۴' },
+      { key: 'verifyN', label: 'تأیید تسک — پنجره ارزیابی', unit: 'int', help: '۲۸ روز اثر (§۶.۳)' },
+      { key: 'verifySkip', label: 'تأیید تسک — skip', unit: 'int', help: '۲ روز تأخیر (§۶.۳)' },
+    ],
+  },
+];
+
+function ThresholdsCard() {
+  const { dispatch } = useApp();
+  const project = useProject();
+  const [values, setValues] = useState<Thresholds | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  if (!project) return null;
+  const th = values ?? getThresholds(project);
+  const dirty = values != null && JSON.stringify(values) !== JSON.stringify(getThresholds(project));
+
+  const set = (key: keyof Thresholds, raw: number, unit: ThField['unit']) => {
+    const v = unit === 'pct' ? raw / 100 : raw;
+    setValues((prev) => ({ ...(prev ?? getThresholds(project)), [key]: v }));
+    setSaved(false);
+  };
+
+  const fmtVal = (v: number, unit: ThField['unit']) => (unit === 'pct' ? Math.round(v * 1000) / 10 : v);
+
+  return (
+    <Card className="mt-4">
+      <CardTitle
+        sub="هیچ آستانه‌ای در کد hard-code نیست — گروه‌های هوشمند، آلارم‌ها و گزارش اثر همه از این اعداد می‌خوانند"
+        action={
+          <div className="flex items-center gap-2">
+            {saved && <Badge tone="green"><Check className="h-3 w-3" /> ذخیره شد</Badge>}
+            {dirty && (
+              <Btn size="sm" variant="outline" onClick={() => { setValues({ ...DEFAULT_THRESHOLDS }); }}>
+                <RotateCcw className="h-3.5 w-3.5" /> پیش‌فرض مستند
+              </Btn>
+            )}
+            <Btn size="sm" disabled={!dirty} onClick={() => { if (!values) return; dispatch({ type: 'UPDATE_PROJECT', patch: { thresholds: values } }); setSaved(true); }}>
+              <Save className="h-3.5 w-3.5" /> ذخیره آستانه‌ها
+            </Btn>
+          </div>
+        }
+      >
+        <span className="flex items-center gap-2"><Gauge className="h-4 w-4 text-purple-600" /> آستانه‌های پروژه (⚙️)</span>
+      </CardTitle>
+
+      {TH_FIELDS.map((sec) => (
+        <div key={sec.group} className="mb-4">
+          <p className="mb-2 text-xs font-extrabold text-slate-700">{sec.group}</p>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {sec.fields.map((f) => (
+              <label key={f.key} className="rounded-xl border border-slate-200 p-2.5" title={f.help}>
+                <span className="block text-[10px] font-bold text-slate-500">{f.label} <span className="text-purple-500">⚙️</span></span>
+                <span className="mt-1 flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    value={fmtVal(th[f.key], f.unit)}
+                    step={f.unit === 'pct' ? 0.5 : f.unit === 'frac' ? 0.05 : f.unit === 'rank' ? 0.5 : 1}
+                    onChange={(e) => set(f.key, Number(e.target.value), f.unit)}
+                    className={cx(inputCls, '!w-24 !px-2 !py-1 text-xs tabular-nums')}
+                  />
+                  <span className="text-[10px] text-slate-400">{f.unit === 'pct' ? '٪' : f.unit === 'rank' ? 'رتبه' : ''}</span>
+                </span>
+                <span className="mt-1 block text-[9px] leading-relaxed text-slate-400">{f.help}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      ))}
+
+      <p className="rounded-xl bg-purple-50/60 p-3 text-[11px] leading-relaxed text-purple-800">
+        تغییر آستانه‌ها بلافاصله روی گروه‌های هوشمند، آلارم‌های زنده و گزارش اثر اعمال می‌شود — مثلاً اگر «مرز بحرانی افت» را از ۴۰٪ به ۳۰٪ تغییر دهید، افت‌های ۳۰٪+ قرمز می‌شوند.
+      </p>
+    </Card>
   );
 }
