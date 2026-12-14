@@ -15,29 +15,33 @@ const CATS: { id: AnnotationCategory; label: string }[] = [
   { id: 'link', label: 'لینک‌سازی' },
   { id: 'google', label: 'آپدیت گوگل' },
   { id: 'uiux', label: 'تغییر UI/UX' },
+  { id: 'other', label: 'سایر' },
 ];
 
 // ------------------------------------------------------------------
-// Add annotation modal
+// Add annotation modal — scope: کل سایت / یک صفحه / یک گروه + دسته «سایر» با توضیح آزاد
 // ------------------------------------------------------------------
-export function AnnotationForm({ open, onClose, defaultPageUrl }: { open: boolean; onClose: () => void; defaultPageUrl?: string | null }) {
+export function AnnotationForm({ open, onClose, defaultPageUrl, defaultGroupId }: { open: boolean; onClose: () => void; defaultPageUrl?: string | null; defaultGroupId?: string | null }) {
   const { dispatch, today } = useApp();
   const project = useProject();
-  const [scope, setScope] = useState<'page' | 'site'>(defaultPageUrl ? 'page' : 'site');
+  const [scope, setScope] = useState<'page' | 'site' | 'group'>(defaultPageUrl ? 'page' : defaultGroupId ? 'group' : 'site');
   const [pageUrl, setPageUrl] = useState(defaultPageUrl ?? '');
+  const [groupId, setGroupId] = useState(defaultGroupId ?? '');
   const [date, setDate] = useState(today);
   const [category, setCategory] = useState<AnnotationCategory>('content');
   const [note, setNote] = useState('');
 
   React.useEffect(() => {
     if (open) {
-      setScope(defaultPageUrl ? 'page' : 'site');
+      setScope(defaultPageUrl ? 'page' : defaultGroupId ? 'group' : 'site');
       setPageUrl(defaultPageUrl ?? '');
+      setGroupId(defaultGroupId ?? (project?.groups[0]?.id ?? ''));
       setDate(today);
       setCategory('content');
       setNote('');
     }
-  }, [open, defaultPageUrl, today]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, defaultPageUrl, defaultGroupId, today]);
 
   if (!project) return null;
 
@@ -47,6 +51,7 @@ export function AnnotationForm({ open, onClose, defaultPageUrl }: { open: boolea
       id: `an-${newId()}`,
       scope,
       pageUrl: scope === 'page' ? pageUrl : undefined,
+      groupId: scope === 'group' ? groupId : undefined,
       date,
       category,
       note: note.trim(),
@@ -59,8 +64,9 @@ export function AnnotationForm({ open, onClose, defaultPageUrl }: { open: boolea
   return (
     <Modal open={open} onClose={onClose} title="ثبت حاشیه‌نویسی جدید">
       <div className="space-y-4">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Btn variant={scope === 'page' ? 'primary' : 'outline'} size="sm" onClick={() => setScope('page')}>روی یک صفحه</Btn>
+          <Btn variant={scope === 'group' ? 'primary' : 'outline'} size="sm" onClick={() => setScope('group')}>روی یک گروه</Btn>
           <Btn variant={scope === 'site' ? 'primary' : 'outline'} size="sm" onClick={() => setScope('site')}>کل سایت</Btn>
         </div>
         {scope === 'page' && (
@@ -71,6 +77,19 @@ export function AnnotationForm({ open, onClose, defaultPageUrl }: { open: boolea
                 <option key={p.url} value={p.url}>{p.url} — {p.title}</option>
               ))}
             </select>
+          </Field>
+        )}
+        {scope === 'group' && (
+          <Field label="گروه">
+            <select value={groupId} onChange={(e) => setGroupId(e.target.value)} className={inputCls}>
+              <option value="">— انتخاب گروه —</option>
+              {project.groups.map((g) => (
+                <option key={g.id} value={g.id}>{g.name} ({g.kind === 'rule' ? 'قانون‌محور' : 'دستی'} · {g.pageIds.length} صفحه)</option>
+              ))}
+            </select>
+            <span className="mt-1 block text-[10px] leading-relaxed text-slate-400">
+              حاشیه‌نویسی روی کل گروه اعمال می‌شود و در داشبورد همان گروه روی نمودار نمایش داده می‌شود؛ گزارش اثر آن با «بقیه سایت» به‌عنوان گروه کنترل محاسبه می‌گردد.
+            </span>
           </Field>
         )}
         <Field label="تاریخ">
@@ -96,12 +115,28 @@ export function AnnotationForm({ open, onClose, defaultPageUrl }: { open: boolea
             ))}
           </div>
         </Field>
-        <Field label="توضیح">
-          <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} placeholder="مثلاً: Title صفحه را با کلمه کلیدی اصلی بازنویسی کردم" className={inputCls} />
+        <Field label={category === 'other' ? 'توضیح فعالیت (دسته «سایر» — هر کاری که انجام دادید همین‌جا بنویسید)' : 'توضیح'}>
+          <textarea
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            rows={3}
+            placeholder={category === 'other' ? 'مثلاً: کمپین اینستاگرام راه انداختیم و ترافیک برند زیاد شد' : 'مثلاً: Title صفحه را با کلمه کلیدی اصلی بازنویسی کردم'}
+            className={inputCls}
+          />
+          {category === 'other' && (
+            <span className="mt-1 block text-[10px] leading-relaxed text-slate-400">
+              در دسته «سایر» هیچ فعالیت ثابتی تحمیل نمی‌شود — متن شما عیناً به‌عنوان حاشیه‌نویسی روی نمودار ثبت می‌شود.
+            </span>
+          )}
         </Field>
         <div className="flex justify-end gap-2">
           <Btn variant="ghost" onClick={onClose}>انصراف</Btn>
-          <Btn onClick={submit} disabled={!note.trim() || (scope === 'page' && !pageUrl)}>ثبت روی نمودار</Btn>
+          <Btn
+            onClick={submit}
+            disabled={!note.trim() || (scope === 'page' && !pageUrl) || (scope === 'group' && !groupId)}
+          >
+            ثبت روی نمودار
+          </Btn>
         </div>
       </div>
     </Modal>
@@ -112,6 +147,8 @@ export function AnnotationForm({ open, onClose, defaultPageUrl }: { open: boolea
 // Annotation chip
 // ------------------------------------------------------------------
 export function AnnotationChip({ a, onClick }: { a: Annotation; onClick?: () => void }) {
+  const project = useProject();
+  const groupName = a.scope === 'group' ? project?.groups.find((g) => g.id === a.groupId)?.name : undefined;
   return (
     <button onClick={onClick} className="flex w-full items-start gap-2.5 rounded-xl border border-slate-100 bg-white p-2.5 text-start transition-colors hover:border-slate-200 hover:bg-slate-50">
       <span className="mt-1 inline-block h-2.5 w-2.5 shrink-0 rotate-45 rounded-[2px] border" style={{ borderColor: CATEGORY_COLOR[a.category], background: `${CATEGORY_COLOR[a.category]}22` }} />
@@ -119,6 +156,8 @@ export function AnnotationChip({ a, onClick }: { a: Annotation; onClick?: () => 
         <span className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs font-bold text-slate-800">{CATEGORY_LABEL[a.category]}</span>
           <span className="text-[10px] text-slate-400">{faDate(a.date)}</span>
+          {a.scope === 'site' && <Badge tone="slate">کل سایت</Badge>}
+          {a.scope === 'group' && groupName && <Badge tone="blue">گروه: {groupName}</Badge>}
           {a.source !== 'user' && (
             <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">
               {a.source === 'wp' ? 'خودکار/وردپرس' : 'خودکار/تسک'}
@@ -396,6 +435,8 @@ export function AnnotationItem({ a, onDelete, defaultOpen }: { a: Annotation; on
 }
 
 function AnnotationChipWithActions({ a, onClick, onDelete, expanded }: { a: Annotation; onClick?: () => void; onDelete?: () => void; expanded?: boolean }) {
+  const project = useProject();
+  const groupName = a.scope === 'group' ? project?.groups.find((g) => g.id === a.groupId)?.name : undefined;
   return (
     <div className="flex items-start gap-2.5 p-3">
       <button onClick={onClick} className="flex min-w-0 flex-1 items-start gap-2.5 text-start">
@@ -405,6 +446,7 @@ function AnnotationChipWithActions({ a, onClick, onDelete, expanded }: { a: Anno
             <span className="text-xs font-bold text-slate-800">{CATEGORY_LABEL[a.category]}</span>
             <span className="text-[10px] text-slate-400">{faDate(a.date)}</span>
             {a.scope === 'site' && <Badge tone="slate">کل سایت</Badge>}
+            {a.scope === 'group' && groupName && <Badge tone="blue">گروه: {groupName}</Badge>}
             {a.source !== 'user' && (
               <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">
                 {a.source === 'wp' ? 'خودکار/وردپرس' : 'خودکار/تسک'}
@@ -435,6 +477,7 @@ export function AnnotationIconLegend() {
           {CATEGORY_LABEL[c]}
         </span>
       ))}
+      <span className="text-[10px] text-slate-400">— کلیک روی هر نشانگر، گزارش اثر همان حاشیه‌نویسی را باز می‌کند</span>
     </div>
   );
 }
