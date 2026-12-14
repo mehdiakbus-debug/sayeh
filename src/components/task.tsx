@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ArrowLeft, ArrowRight, BellRing, CheckCircle2, Clock, Link2, Target, Trash2, TrendingUp } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BellRing, CheckCircle2, Link2, Target, Trash2, TrendingUp } from 'lucide-react';
 import type { Priority, Task, TaskStatus, TaskGoal, TaskGoalMetric, VerifyVerdict, Page } from '@/lib/types';
 import { PRIORITY_META, TASK_STATUS_META, getThresholds } from '@/lib/types';
 import { useApp, useProject, newId } from '@/lib/store';
@@ -9,7 +9,7 @@ import { pageAgg, aggregate, addDays, daysBetween, dataEnd, expectedCtr, faDate,
 import type { Agg } from '@/lib/calc';
 import type { Annotation } from '@/lib/types';
 import { effectReport } from '@/lib/calc';
-import { Badge, Btn, Field, Modal, cx, inputCls } from '@/components/ui';
+import { Avatar, Badge, Btn, Field, Modal, cx, inputCls } from '@/components/ui';
 
 const ASSIGNEES = ['سارا', 'امیر', 'نگار'];
 const PRIORITIES: Priority[] = ['urgent', 'high', 'medium', 'low'];
@@ -317,55 +317,55 @@ function suggestGoalLabel(page: Page | null | undefined, today: string): string 
 }
 
 // ------------------------------------------------------------------
-// Task card (kanban)
+// Task card (kanban) — طراحی تمیز: نوار اولویت، عنوان، متای یک‌خطی
 // ------------------------------------------------------------------
 export function TaskCard({ task, onOpen, onMove }: { task: Task; onOpen: () => void; onMove?: (dir: -1 | 1) => void }) {
   const pm = PRIORITY_META[task.priority];
   const page = task.pageUrl;
-  const overdue = task.due && task.due < new Date().toISOString().slice(0, 10) && task.status !== 'done' && task.status !== 'verified';
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const overdue = task.due && task.due < todayStr && task.status !== 'done' && task.status !== 'verified';
   const verifyBadge = (v: VerifyVerdict) => v === 'success' ? 'به هدف رسید ✅' : v === 'partial' ? 'بهبود نسبی 🟡' : v === 'fail' ? 'محقق نشد ❌' : 'نامشخص ⚪';
+  const sourceDot = task.source === 'alert'
+    ? { color: '#dc2626', title: 'ساخته‌شده از هشدار' }
+    : task.source === 'smart'
+      ? { color: '#7c3aed', title: 'ساخته‌شده از گروه هوشمند' }
+      : task.source === 'page'
+        ? { color: '#0891b2', title: 'ساخته‌شده از صفحه' }
+        : null;
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm transition-shadow hover:shadow-md">
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold" style={{ background: `${pm.color}14`, color: pm.color }}>
-          <Clock className="h-3 w-3" />
-          {pm.name}
-          {overdue && <span className="text-[9px]">— عقب‌افتاده</span>}
-        </span>
-        <span className="flex items-center gap-1">
-          {onMove && (
-            <>
-              <button onClick={() => onMove(-1)} title="به ستون قبل" className="rounded-md p-1 text-slate-300 hover:bg-slate-100 hover:text-slate-600"><ArrowRight className="h-3.5 w-3.5" /></button>
-              <button onClick={() => onMove(1)} title="به ستون بعد" className="rounded-md p-1 text-slate-300 hover:bg-slate-100 hover:text-slate-600"><ArrowLeft className="h-3.5 w-3.5" /></button>
-            </>
-          )}
-        </span>
-      </div>
-      <button onClick={onOpen} className="block w-full text-start">
-        <p className="text-[13px] font-bold leading-snug text-slate-800 group-hover:text-emerald-700">{task.title}</p>
-      </button>
-      {page && <p className="mt-1 truncate font-mono text-[10px] text-slate-400" dir="ltr">{page}</p>}
-      {task.metrics && (
-        <p className="mt-1 text-[10px] text-slate-400 tabular-nums">
-          کلیک: {faNum(task.metrics.clicks)} · پوزیشن: {task.metrics.position != null ? faNum(task.metrics.position, 1) : '—'}
-        </p>
-      )}
-      <div className="mt-2 flex items-center justify-between">
-        <div className="flex items-center gap-1.5">
-          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-[9px] font-bold text-slate-600">{task.assignee.slice(0, 1)}</span>
-          {task.due && <span className="text-[10px] text-slate-400">مهلت {faDate(task.due)}</span>}
+    <div className="group relative overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm transition-shadow hover:shadow-md">
+      {/* نوار اولویت کنار کارت */}
+      <span className="absolute inset-y-0 start-0 w-[3px]" style={{ background: pm.color }} />
+      {/* جابه‌جایی بین ستون‌ها — فقط با هاور */}
+      {onMove && (
+        <div className="absolute end-1.5 top-1.5 z-10 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+          <button onClick={() => onMove(-1)} title="به ستون قبل" className="rounded-md border border-slate-100 bg-white/95 p-1 text-slate-400 shadow-sm transition-colors hover:text-slate-700"><ArrowRight className="h-3 w-3" /></button>
+          <button onClick={() => onMove(1)} title="به ستون بعد" className="rounded-md border border-slate-100 bg-white/95 p-1 text-slate-400 shadow-sm transition-colors hover:text-slate-700"><ArrowLeft className="h-3 w-3" /></button>
         </div>
-        {task.status === 'done' && task.doneAt && !task.verifyReport && (
-          <Badge tone="amber">گزارش {faNum(Math.max(0, 30 - daysBetween(task.doneAt, new Date().toISOString().slice(0, 10))))} روز آینده</Badge>
-        )}
-        {task.status === 'verified' && task.verifyReport && (
-          <Badge tone={task.verifyReport.verdict === 'success' ? 'green' : task.verifyReport.verdict === 'fail' ? 'red' : task.verifyReport.verdict === 'unclear' ? 'slate' : 'amber'}>
-            {verifyBadge(task.verifyReport.verdict)}
-          </Badge>
-        )}
-        {task.source === 'alert' && <Badge tone="red">از هشدار</Badge>}
-        {task.source === 'smart' && <Badge tone="purple">از گروه هوشمند</Badge>}
-      </div>
+      )}
+      <button onClick={onOpen} className="block w-full p-3 ps-4 text-start">
+        <p className="pe-8 text-[13px] font-bold leading-snug text-slate-800 transition-colors group-hover:text-emerald-700">{task.title}</p>
+        {page && <p className="mt-1 truncate font-mono text-[9.5px] text-slate-400" dir="ltr">{page}</p>}
+        <div className="mt-2.5 flex items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-1.5 text-[10px] text-slate-400">
+            <Avatar name={task.assignee} />
+            {task.due && <span className={cx('tabular-nums', overdue && 'font-bold text-rose-500')}>مهلت {faDate(task.due)}</span>}
+            {overdue && <span className="shrink-0 rounded-md bg-rose-50 px-1.5 py-0.5 text-[9px] font-bold text-rose-600">عقب‌افتاده</span>}
+            {sourceDot && <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: sourceDot.color }} title={sourceDot.title} />}
+          </span>
+          <span className="flex shrink-0 items-center gap-1">
+            {task.status === 'doing' && <span className="rounded-md bg-blue-50 px-1.5 py-0.5 text-[9px] font-bold text-blue-600">در حال انجام</span>}
+            {task.status === 'done' && task.doneAt && !task.verifyReport && (
+              <Badge tone="amber">گزارش {faNum(Math.max(0, 30 - daysBetween(task.doneAt, todayStr)))} روز آینده</Badge>
+            )}
+            {task.status === 'verified' && task.verifyReport && (
+              <Badge tone={task.verifyReport.verdict === 'success' ? 'green' : task.verifyReport.verdict === 'fail' ? 'red' : task.verifyReport.verdict === 'unclear' ? 'slate' : 'amber'}>
+                {verifyBadge(task.verifyReport.verdict)}
+              </Badge>
+            )}
+          </span>
+        </div>
+      </button>
     </div>
   );
 }
