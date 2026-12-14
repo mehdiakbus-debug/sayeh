@@ -1,39 +1,140 @@
 'use client';
 
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Chart from 'chart.js/auto';
+import type { Chart as ChartInstance, ChartConfiguration, ChartDataset, Plugin } from 'chart.js';
+import { Check, HelpCircle } from 'lucide-react';
 import type { Annotation, Page } from '@/lib/types';
-import { CATEGORY_COLOR, CATEGORY_LABEL } from '@/lib/types';
-import { addDays, faCompact, faDate, faDateShortFmt, faNum, faPct } from '@/lib/calc';
+import { CATEGORY_COLOR } from '@/lib/types';
+import { addDays, faCompact } from '@/lib/calc';
 import { cx } from '@/components/ui';
 
 // ------------------------------------------------------------------
-// GSC (Google Search Console) chart palette
+// GSC Performance chart — exact port of Google Search Console
+// (colors, dual axes, reversed position axis, custom tooltip,
+//  vertical hover line, Daily/Weekly grouping, metric cards)
 // ------------------------------------------------------------------
 export const GSC_COLOR = {
-  clicks: '#1A73E8',
-  impressions: '#A142F4',
-  ctr: '#F9AB00',
-  position: '#12B5CB',
+  clicks: '#4285f4',
+  impressions: '#5e35b1',
+  ctr: '#00897b',
+  position: '#e8710a',
 } as const;
 
 export type GSMetric = 'clicks' | 'impressions' | 'ctr' | 'position';
 
-const GSMETA: { id: GSMetric; label: string; color: string }[] = [
-  { id: 'clicks', label: 'کلیک', color: GSC_COLOR.clicks },
-  { id: 'impressions', label: 'ایمپرشن', color: GSC_COLOR.impressions },
-  { id: 'ctr', label: 'CTR', color: GSC_COLOR.ctr },
-  { id: 'position', label: 'میانگین پوزیشن', color: GSC_COLOR.position },
-];
+export const METRICS_CONFIG: Record<GSMetric, {
+  label: string; fullLabel: string; color: string; yAxisID: string; help: string;
+}> = {
+  clicks: {
+    label: 'Clicks', fullLabel: 'Total clicks', color: GSC_COLOR.clicks, yAxisID: 'yClicks',
+    help: 'Total clicks is how many times a user clicked through to your site. How this is counted depends on the search result type.',
+  },
+  impressions: {
+    label: 'Impressions', fullLabel: 'Total impressions', color: GSC_COLOR.impressions, yAxisID: 'yImpressions',
+    help: 'Total impressions is how many times a user saw a link to your site in search results.',
+  },
+  ctr: {
+    label: 'CTR', fullLabel: 'Average CTR', color: GSC_COLOR.ctr, yAxisID: 'yCtr',
+    help: 'Average click-through rate (CTR) is the percentage of impressions that resulted in a click.',
+  },
+  position: {
+    label: 'Position', fullLabel: 'Average position', color: GSC_COLOR.position, yAxisID: 'yPosition',
+    help: 'Average position is the average position of your site in search results, based on its highest position whenever it appeared.',
+  },
+};
 
-// daily aggregation of all four GSC metrics
+export const GSMETRIC_ORDER: GSMetric[] = ['clicks', 'impressions', 'ctr', 'position'];
+
+// Standard GSC compact formatting (en-US, like Search Console)
+export function formatCompactNumber(num: number): string {
+  if (num >= 1000000) return (num / 1000000).toFixed(2) + 'M';
+  if (num >= 1000) return (num / 1000).toFixed(1) + 'K';
+  return Math.round(num).toLocaleString('en-US');
+}
+
+export function formatExactNumber(num: number): string {
+  return Math.round(num).toLocaleString('en-US');
+}
+
+// A single day (or week) of GSC data
+export type GscPoint = {
+  key: string;        // ISO date (first day of chunk for weekly)
+  shortDate: string;  // e.g. "Dec 3"
+  fullDate: string;   // e.g. "Tuesday, December 3, 2025"
+  clicks: number;
+  impressions: number;
+  ctr: number;        // percent (0-100)
+  position: number | null;
+};
+
+function enDateFmt(d: Date): { shortDate: string; fullDate: string } {
+  return {
+    shortDate: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }),
+    fullDate: d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }),
+  };
+}
+
+// Aggregate real project pages into a daily GSC series
+export function buildDailySeries(pages: Page[], from: string, to: string, scale = 1, posOffset = 0): GscPoint[] {
+  const byDate = new Map<string, { c: number; i: number; wp: number }>();
+  for (const p of pages) {
+    for (const x of p.daily) {
+      if (x.d >= from && x.d < to) {
+        const cur = byDate.get(x.d) ?? { c: 0, i: 0, wp: 0 };
+        cur.c += x.c; cur.i += x.i;
+        if (x.p != null && x.i > 0) cur.wp += x.p * x.i;
+        byDate.set(x.d, cur);
+      }
+    }
+  }
+  return [...byDate.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([d, v]) => {
+    const labels = enDateFmt(new Date(d + 'T00:00:00Z'));
+    const clicks = Math.max(0, Math.round(v.c * scale));
+    const impressions = Math.max(0, Math.round(v.i * scale));
+    const rawPos = v.i > 0 && v.wp > 0 ? v.wp / v.i + posOffset : null;
+    return {
+      key: d,
+      shortDate: labels.shortDate,
+      fullDate: labels.fullDate,
+      clicks,
+      impressions,
+      ctr: impressions > 0 ? Number(((clicks / impressions) * 100).toFixed(1)) : 0,
+      position: rawPos != null ? Number(Math.max(1.1, rawPos).toFixed(1)) : null,
+    };
+  });
+}
+
+// Exact GSC weekly grouping (chunks of 7 days)
+export function weeklyGroupSeries(data: GscPoint[]): GscPoint[] {
+  if (data.length <= 14) return data;
+  const weekly: GscPoint[] = [];
+  for (let i = 0; i < data.length; i += 7) {
+    const chunk = data.slice(i, i + 7);
+    const sumClicks = chunk.reduce((s, d) => s + d.clicks, 0);
+    const sumImp = chunk.reduce((s, d) => s + d.impressions, 0);
+    const posVals = chunk.filter((d) => d.position != null).map((d) => d.position as number);
+    weekly.push({
+      key: chunk[0].key,
+      shortDate: chunk[0].shortDate,
+      fullDate: `Week of ${chunk[0].shortDate} – ${chunk[chunk.length - 1].shortDate}`,
+      clicks: sumClicks,
+      impressions: sumImp,
+      ctr: Number(((sumClicks / sumImp) * 100).toFixed(1)),
+      position: posVals.length ? Number((posVals.reduce((s, x) => s + x, 0) / posVals.length).toFixed(1)) : null,
+    });
+  }
+  return weekly;
+}
+
+// legacy daily aggregation (kept for compatibility)
 export function dailyMetrics(pages: Page[], from: string, to: string): { d: string; c: number; i: number; ctr: number; pos: number | null }[] {
   const byDate = new Map<string, { c: number; i: number; wp: number }>();
   for (const p of pages) {
     for (const x of p.daily) {
       if (x.d >= from && x.d < to) {
         const cur = byDate.get(x.d) ?? { c: 0, i: 0, wp: 0 };
-        cur.c += x.c;
-        cur.i += x.i;
+        cur.c += x.c; cur.i += x.i;
         if (x.p != null && x.i > 0) cur.wp += x.p * x.i;
         byDate.set(x.d, cur);
       }
@@ -44,83 +145,536 @@ export function dailyMetrics(pages: Page[], from: string, to: string): { d: stri
   }));
 }
 
-// Catmull-Rom smoothing, control points clamped inside the plot area
-function smoothPath(pts: { x: number; y: number }[], top: number, bottom: number): string {
-  const nPts = pts.length;
-  if (nPts === 0) return '';
-  if (nPts === 1) return `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
-  if (nPts === 2) return `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)} L${pts[1].x.toFixed(1)},${pts[1].y.toFixed(1)}`;
-  const cl = (v: number) => Math.min(bottom, Math.max(top, v));
-  let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
-  for (let i = 0; i < nPts - 1; i++) {
-    const p0 = pts[i === 0 ? 0 : i - 1];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[Math.min(nPts - 1, i + 2)];
-    const c1x = p1.x + (p2.x - p0.x) / 6;
-    const c1y = cl(p1.y + (p2.y - p0.y) / 6);
-    const c2x = p2.x - (p3.x - p1.x) / 6;
-    const c2y = cl(p2.y - (p3.y - p1.y) / 6);
-    d += ` C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
-  }
-  return d;
-}
-
-// shared annotation markers (subtle feature layer over the GSC-style chart)
-function annMarks(
-  annotations: Annotation[], domain: string[], x: (i: number) => number,
-  padT: number, height: number, padB: number, show: boolean,
-  onAnnotationClick?: (a: Annotation) => void,
-) {
-  if (!show) return null;
-  const n = domain.length;
-  const domainStart = domain[0] ?? '';
-  const domainEnd = domain[n - 1] ?? '';
-  const marks = annotations
-    .filter((a) => a.date >= domainStart && a.date <= domainEnd)
-    .map((a) => {
-      const idx = domain.indexOf(a.date);
-      if (idx < 0) {
-        const nearest = domain.findIndex((d) => d >= a.date);
-        if (nearest < 0) return null;
-        return { a, idx: nearest };
-      }
-      return { a, idx };
-    })
-    .filter(Boolean) as { a: Annotation; idx: number }[];
-  const placed: { a: Annotation; idx: number; tier: number }[] = [];
-  for (const m of marks) {
-    let tier = 0;
-    for (const q of placed) {
-      if (Math.abs(q.idx - m.idx) <= 1 && q.tier === tier) tier += 1;
+// ------------------------------------------------------------------
+// Chart.js plugins — vertical hover line + annotation markers
+// ------------------------------------------------------------------
+const verticalHoverLinePlugin: Plugin<'line'> = {
+  id: 'verticalHoverLine',
+  afterDatasetsDraw(chart) {
+    const { ctx, tooltip, chartArea: { top, bottom } } = chart;
+    if (tooltip && tooltip.getActiveElements().length) {
+      const x = tooltip.getActiveElements()[0].element.x;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(x, top);
+      ctx.lineTo(x, bottom);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#bdc1c6';
+      ctx.stroke();
+      ctx.restore();
     }
-    placed.push({ ...m, tier });
-  }
-  return placed.map(({ a, idx, tier }) => (
-    <g
-      key={a.id}
-      style={{ cursor: onAnnotationClick ? 'pointer' : 'default' }}
-      onClick={() => onAnnotationClick?.(a)}
-    >
-      <line x1={x(idx)} x2={x(idx)} y1={padT - 8 - tier * 13} y2={height - padB} stroke={CATEGORY_COLOR[a.category]} strokeWidth={1} strokeDasharray="2 3" opacity={0.55} />
-      <rect x={x(idx) - 5.5} y={padT - 16 - tier * 13} width={11} height={11} transform={`rotate(45 ${x(idx)} ${padT - 10.5 - tier * 13})`} fill="#fff" stroke={CATEGORY_COLOR[a.category]} strokeWidth={1.8} />
-      <title>{`${faDate(a.date)} — ${CATEGORY_LABEL[a.category]}: ${a.note}`}</title>
-    </g>
-  ));
-}
+  },
+};
 
-function niceStep(range: number): number {
-  const raw = Math.max(range, 1e-9) / 4;
-  const exp = Math.floor(Math.log10(raw));
-  const base = Math.pow(10, exp);
-  for (const m of [1, 2, 2.5, 5, 10]) {
-    if (raw <= m * base) return m * base;
-  }
-  return 10 * base;
+function annPlugin(annotations: Annotation[], domain: string[], onAnnotationClick?: (a: Annotation) => void): Plugin<'line'> {
+  return {
+    id: 'annMarks',
+    afterDatasetsDraw(chart) {
+      if (!annotations.length) return;
+      const { ctx, chartArea: { top }, scales } = chart;
+      const xs = scales.x as unknown as { getPixelForValue: (v: number) => number };
+      const marks = annotations
+        .map((a) => {
+          let idx = domain.indexOf(a.date);
+          if (idx < 0) {
+            const nearest = domain.findIndex((d) => d >= a.date);
+            if (nearest < 0) return null;
+            idx = nearest;
+          }
+          return { a, idx };
+        })
+        .filter(Boolean) as { a: Annotation; idx: number }[];
+      const placed: { idx: number; tier: number }[] = [];
+      for (const m of marks) {
+        let tier = 0;
+        for (const q of placed) {
+          if (Math.abs(q.idx - m.idx) <= 1 && q.tier === tier) tier += 1;
+        }
+        placed.push({ idx: m.idx, tier });
+      }
+      marks.forEach(({ a, idx }, i) => {
+        const tier = placed[i].tier;
+        const x = xs.getPixelForValue(idx);
+        if (!Number.isFinite(x)) return;
+        const y = top - 8 - tier * 13;
+        ctx.save();
+        ctx.strokeStyle = CATEGORY_COLOR[a.category];
+        ctx.globalAlpha = 0.55;
+        ctx.setLineDash([2, 3]);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x, chart.chartArea.bottom);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        ctx.translate(x, y - 5.5);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = CATEGORY_COLOR[a.category];
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.rect(-5.5, -5.5, 11, 11);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      });
+    },
+  };
 }
 
 // ------------------------------------------------------------------
-// GSCChart — replica of the Google Search Console performance chart
+// GscChartCard — 4 metric cards + Chart.js canvas + custom tooltip
+// (exact GSC structure from the reference implementation)
+// ------------------------------------------------------------------
+type GscDataset = ChartDataset<'line'> & { metricKey?: GSMetric; isCompareSeries?: boolean };
+
+export function GscChartCard({
+  series, compareSeries = [], visible, onToggleMetric, grouping = 'day', onSetGrouping,
+  annotations = [], showAnnotations = true, onAnnotationClick,
+  height = 300, showMA = false, onNotify, compareLabels,
+}: {
+  series: GscPoint[];
+  compareSeries?: GscPoint[];
+  visible: GSMetric[];
+  onToggleMetric: (m: GSMetric) => void;
+  grouping?: 'day' | 'week';
+  onSetGrouping?: (g: 'day' | 'week') => void;
+  annotations?: Annotation[];
+  showAnnotations?: boolean;
+  onAnnotationClick?: (a: Annotation) => void;
+  height?: number;
+  showMA?: boolean;
+  onNotify?: (msg: string) => void;
+  compareLabels?: [string, string];
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const chartRef = useRef<ChartInstance | null>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const tooltipDateRef = useRef<HTMLDivElement>(null);
+  const tooltipBodyRef = useRef<HTMLDivElement>(null);
+  const [internalToast, setInternalToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const notify = useCallback((msg: string) => {
+    if (onNotify) { onNotify(msg); return; }
+    setInternalToast(msg);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setInternalToast(null), 3000);
+  }, [onNotify]);
+
+  const hasCompare = compareSeries.length > 0;
+
+  // totals for the 4 metric cards
+  const totals = useMemo(() => {
+    const calc = (arr: GscPoint[]) => {
+      const clicks = arr.reduce((s, d) => s + d.clicks, 0);
+      const imp = arr.reduce((s, d) => s + d.impressions, 0);
+      const posVals = arr.filter((d) => d.position != null);
+      return {
+        clicks,
+        imp,
+        ctr: imp > 0 ? Number(((clicks / imp) * 100).toFixed(1)) : 0,
+        pos: posVals.length ? Number((posVals.reduce((s, d) => s + (d.position as number), 0) / posVals.length).toFixed(1)) : 0,
+      };
+    };
+    return { p: calc(series), c: compareSeries.length ? calc(compareSeries) : null };
+  }, [series, compareSeries]);
+
+  const domain = useMemo(() => series.map((d) => d.key), [series]);
+
+  const toggle = (key: GSMetric) => {
+    if (visible.includes(key) && visible.length === 1) {
+      notify('At least one metric must remain selected.');
+      return;
+    }
+    onToggleMetric(key);
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const labels = series.map((d) => d.shortDate);
+    const datasets: GscDataset[] = [];
+
+    for (const key of GSMETRIC_ORDER) {
+      const cfg = METRICS_CONFIG[key];
+      if (visible.includes(key)) {
+        datasets.push({
+          label: cfg.label,
+          metricKey: key,
+          isCompareSeries: false,
+          data: series.map((d) => d[key] ?? null),
+          borderColor: cfg.color,
+          backgroundColor: cfg.color,
+          borderWidth: 2.2,
+          tension: 0,
+          pointRadius: 0,
+          pointHoverRadius: 5,
+          pointHoverBackgroundColor: cfg.color,
+          pointHoverBorderColor: '#ffffff',
+          pointHoverBorderWidth: 2,
+          yAxisID: cfg.yAxisID,
+          fill: false,
+        });
+        if (hasCompare) {
+          datasets.push({
+            label: `${cfg.label} (Compare)`,
+            metricKey: key,
+            isCompareSeries: true,
+            data: compareSeries.map((d) => d[key] ?? null),
+            borderColor: cfg.color,
+            backgroundColor: cfg.color,
+            borderWidth: 1.8,
+            borderDash: [5, 4],
+            tension: 0,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+            pointHoverBackgroundColor: '#ffffff',
+            pointHoverBorderColor: cfg.color,
+            pointHoverBorderWidth: 2,
+            yAxisID: cfg.yAxisID,
+            fill: false,
+          });
+        }
+      }
+    }
+
+    // 7-day moving average on clicks (app feature — dashed gray)
+    if (showMA && visible.includes('clicks') && series.length > 0) {
+      const ma: (number | null)[] = [];
+      for (let i = 0; i < series.length; i++) {
+        let sum = 0, cnt = 0;
+        for (let k = Math.max(0, i - 6); k <= i; k++) { sum += series[k].clicks; cnt++; }
+        ma.push(sum / cnt);
+      }
+      datasets.push({
+        label: 'Clicks (7-day avg)',
+        data: ma,
+        borderColor: '#5f6368',
+        backgroundColor: '#5f6368',
+        borderWidth: 1.5,
+        borderDash: [5, 4],
+        tension: 0,
+        pointRadius: 0,
+        pointHoverRadius: 0,
+        yAxisID: 'yClicks',
+        fill: false,
+      });
+    }
+
+    const activeKeys = GSMETRIC_ORDER.filter((k) => visible.includes(k));
+    const leftAxisKey = activeKeys[0] ?? null;
+    const rightAxisKey = activeKeys[1] ?? null;
+
+    const externalTooltip = (context: { chart: ChartInstance; tooltip: { opacity: number; dataPoints: { dataIndex: number }[]; caretX: number; caretY: number } }) => {
+      const { chart, tooltip } = context;
+      const tooltipEl = tooltipRef.current;
+      if (!tooltipEl) return;
+      if (tooltip.opacity === 0) {
+        tooltipEl.classList.add('hidden');
+        return;
+      }
+      const idx = tooltip.dataPoints[0]?.dataIndex;
+      if (idx == null) return;
+      const item1 = series[idx];
+      const item2 = compareSeries[idx];
+      if (!item1) return;
+
+      if (tooltipDateRef.current) {
+        tooltipDateRef.current.textContent = item2 ? `${item1.shortDate} vs ${item2.shortDate}` : item1.fullDate;
+      }
+
+      let rowsHtml = '';
+      for (const key of GSMETRIC_ORDER) {
+        const cfg = METRICS_CONFIG[key];
+        if (!visible.includes(key)) continue;
+        const fmt = (val: number | null | undefined): string => {
+          if (val == null) return '—';
+          if (key === 'clicks' || key === 'impressions') return formatExactNumber(val);
+          if (key === 'ctr') return val + '%';
+          return String(val);
+        };
+        const val1Str = fmt(item1[key]);
+        const val2Str = item2 ? `<span class="text-[#5f6368] font-normal ml-1.5">(${fmt(item2[key])})</span>` : '';
+        rowsHtml += `
+          <div class="flex items-center justify-between gap-6">
+            <div class="flex items-center gap-2 text-[#5f6368]">
+              <span class="w-2.5 h-2.5 rounded-full inline-block" style="background-color: ${cfg.color}"></span>
+              <span>${cfg.label}</span>
+            </div>
+            <div class="font-medium text-[#202124]">${val1Str}${val2Str}</div>
+          </div>
+        `;
+      }
+      if (tooltipBodyRef.current) tooltipBodyRef.current.innerHTML = rowsHtml;
+      tooltipEl.classList.remove('hidden');
+
+      const chartWidth = chart.width;
+      const tooltipWidth = tooltipEl.offsetWidth || 230;
+      let leftPos = tooltip.caretX + 16;
+      if (leftPos + tooltipWidth > chartWidth) leftPos = tooltip.caretX - tooltipWidth - 16;
+      if (leftPos < 10) leftPos = 10;
+      tooltipEl.style.left = leftPos + 'px';
+      tooltipEl.style.top = Math.max(12, Math.min(tooltip.caretY - 20, chart.height - tooltipEl.offsetHeight - 10)) + 'px';
+    };
+
+    const plugins: Plugin<'line'>[] = [verticalHoverLinePlugin];
+    if (showAnnotations && annotations.length) plugins.push(annPlugin(annotations, domain, onAnnotationClick));
+
+    const config: ChartConfiguration<'line'> = {
+      type: 'line',
+      data: { labels, datasets: datasets as ChartDataset<'line'>[] },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        interaction: { mode: 'index', intersect: false },
+        onClick: (_e, els, chart) => {
+          if (!onAnnotationClick || !els.length) return;
+          const idx = els[0].index;
+          const date = domain[idx];
+          const target = annotations.find((a) => a.date === date);
+          if (target) onAnnotationClick(target);
+        },
+        plugins: {
+          legend: { display: false },
+          tooltip: { enabled: false, external: externalTooltip as never },
+        },
+        scales: {
+          x: {
+            grid: { display: false, color: '#dadce0' },
+            border: { color: '#dadce0' },
+            ticks: {
+              color: '#5f6368',
+              font: { family: 'Roboto, sans-serif', size: 11 },
+              maxRotation: 0,
+              autoSkip: true,
+              maxTicksLimit: window.innerWidth < 640 ? 5 : 9,
+              padding: 8,
+            },
+          },
+          yClicks: {
+            type: 'linear',
+            display: leftAxisKey === 'clicks' || rightAxisKey === 'clicks',
+            position: leftAxisKey === 'clicks' ? 'left' : 'right',
+            beginAtZero: true,
+            border: { display: false },
+            grid: { display: leftAxisKey === 'clicks', color: '#e8eaed', drawTicks: false },
+            ticks: {
+              color: '#4285f4',
+              font: { family: 'Roboto, sans-serif', size: 11 },
+              maxTicksLimit: 5,
+              padding: 8,
+              callback: (val) => formatCompactNumber(Number(val)),
+            },
+          },
+          yImpressions: {
+            type: 'linear',
+            display: leftAxisKey === 'impressions' || rightAxisKey === 'impressions',
+            position: leftAxisKey === 'impressions' ? 'left' : 'right',
+            beginAtZero: true,
+            border: { display: false },
+            grid: { display: leftAxisKey === 'impressions', color: '#e8eaed', drawTicks: false },
+            ticks: {
+              color: '#5e35b1',
+              font: { family: 'Roboto, sans-serif', size: 11 },
+              maxTicksLimit: 5,
+              padding: 8,
+              callback: (val) => formatCompactNumber(Number(val)),
+            },
+          },
+          yCtr: {
+            type: 'linear',
+            display: leftAxisKey === 'ctr' || rightAxisKey === 'ctr',
+            position: leftAxisKey === 'ctr' ? 'left' : 'right',
+            beginAtZero: true,
+            border: { display: false },
+            grid: { display: leftAxisKey === 'ctr', color: '#e8eaed', drawTicks: false },
+            ticks: {
+              color: '#00897b',
+              font: { family: 'Roboto, sans-serif', size: 11 },
+              maxTicksLimit: 5,
+              padding: 8,
+              callback: (val) => val + '%',
+            },
+          },
+          yPosition: {
+            type: 'linear',
+            display: leftAxisKey === 'position' || rightAxisKey === 'position',
+            position: leftAxisKey === 'position' ? 'left' : 'right',
+            reverse: true,
+            min: 1,
+            border: { display: false },
+            grid: { display: leftAxisKey === 'position', color: '#e8eaed', drawTicks: false },
+            ticks: {
+              color: '#e8710a',
+              font: { family: 'Roboto, sans-serif', size: 11 },
+              maxTicksLimit: 5,
+              padding: 8,
+            },
+          },
+        },
+      },
+      plugins,
+    };
+
+    chartRef.current = new Chart(ctx, config);
+
+    const onResize = () => {
+      const inst = chartRef.current;
+      if (inst) {
+        const xScale = inst.options.scales?.x as { ticks?: { maxTicksLimit?: number } } | undefined;
+        if (xScale?.ticks) xScale.ticks.maxTicksLimit = window.innerWidth < 640 ? 5 : 9;
+        inst.update('none');
+      }
+    };
+    window.addEventListener('resize', onResize);
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      if (tooltipRef.current) tooltipRef.current.classList.add('hidden');
+      chartRef.current?.destroy();
+      chartRef.current = null;
+    };
+  }, [series, compareSeries, visible, annotations, showAnnotations, onAnnotationClick, showMA, hasCompare, domain]);
+
+  const cardVal = (key: GSMetric): string => {
+    if (key === 'clicks') return formatCompactNumber(totals.p.clicks);
+    if (key === 'impressions') return formatCompactNumber(totals.p.imp);
+    if (key === 'ctr') return totals.p.ctr + '%';
+    return String(totals.p.pos);
+  };
+  const cardCmp = (key: GSMetric): string | null => {
+    if (!totals.c) return null;
+    if (key === 'clicks') return `vs ${formatCompactNumber(totals.c.clicks)}`;
+    if (key === 'impressions') return `vs ${formatCompactNumber(totals.c.imp)}`;
+    if (key === 'ctr') return `vs ${totals.c.ctr}%`;
+    return `vs ${totals.c.pos}`;
+  };
+
+  if (series.length === 0) {
+    return <div className="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-400" dir="rtl">داده‌ای برای نمایش نمودار موجود نیست.</div>;
+  }
+
+  return (
+    <div className="w-full" dir="ltr">
+      {/* 4 Metric Selector Cards — exact GSC */}
+      <div className="grid grid-cols-2 lg:grid-cols-4">
+        {GSMETRIC_ORDER.map((key, i) => {
+          const cfg = METRICS_CONFIG[key];
+          const on = visible.includes(key);
+          const cmp = cardCmp(key);
+          return (
+            <div
+              key={key}
+              onClick={() => toggle(key)}
+              className={cx(
+                'metric-tab p-4 sm:p-5',
+                i === 0 && 'border-b lg:border-b-0 border-r border-[#dadce0]',
+                i === 1 && 'border-b lg:border-b-0 lg:border-r border-[#dadce0]',
+                i === 2 && 'border-r border-[#dadce0]',
+                on ? 'text-white' : 'bg-white text-[#3c4043]',
+              )}
+              style={on ? { backgroundColor: cfg.color } : { backgroundColor: '#ffffff' }}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={cx('gsc-checkbox', on && 'checked')}
+                    style={on
+                      ? { backgroundColor: 'rgba(255, 255, 255, 0.28)', borderColor: 'transparent' }
+                      : { backgroundColor: 'transparent', borderColor: cfg.color }}
+                  >
+                    {on && <Check className="w-3.5 h-3.5 text-white" strokeWidth={3} />}
+                  </span>
+                  <span className={cx('text-xs sm:text-[13px] font-medium', on ? 'opacity-95' : 'text-[#5f6368]')}>
+                    {cfg.fullLabel}
+                  </span>
+                </div>
+                <span className="group relative" onClick={(e) => e.stopPropagation()}>
+                  <HelpCircle className={cx('w-3.5 h-3.5', on ? 'opacity-75 hover:opacity-100' : 'text-[#5f6368] opacity-75 hover:opacity-100')} />
+                  <span className="pointer-events-none hidden group-hover:block absolute right-0 top-5 w-56 p-2.5 bg-[#202124] text-white text-[11px] rounded shadow-lg z-40 leading-relaxed font-normal">
+                    {cfg.help}
+                  </span>
+                </span>
+              </div>
+              <div className={cx('text-2xl sm:text-[32px] font-normal tracking-tight leading-tight', !on && 'text-[#202124]')}>
+                {cardVal(key)}
+              </div>
+              {cmp && (
+                <div className={cx('text-xs mt-1 font-normal', on ? 'opacity-90' : 'text-[#5f6368]')}>{cmp}</div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Chart Sub-header Controls (hint / compare legend + Daily-Weekly grouping) */}
+      <div className="px-4 sm:px-6 pt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5f6368]">
+        <div className="flex items-center gap-4">
+          {hasCompare ? (
+            <>
+              <span className="inline-flex items-center gap-2 text-[#202124] font-medium">
+                <span className="w-4 h-0.5 bg-[#5f6368] inline-block" />
+                <span className="persian-text">{compareLabels?.[0] ?? 'Current'}</span>
+              </span>
+              <span className="inline-flex items-center gap-2 text-[#5f6368]">
+                <span className="w-4 h-0.5 border-t-2 border-dashed border-[#5f6368] inline-block" />
+                <span className="persian-text">{compareLabels?.[1] ?? 'Compare'}</span>
+              </span>
+            </>
+          ) : (
+            <span className="text-[#5f6368]">Hover over chart to inspect daily metrics</span>
+          )}
+        </div>
+        {onSetGrouping && (
+          <div className="flex items-center gap-2 ml-auto">
+            <div className="inline-flex rounded border border-[#dadce0] overflow-hidden">
+              <button
+                onClick={() => onSetGrouping('day')}
+                className={cx('px-2.5 py-1 transition', grouping === 'day' ? 'bg-[#e8f0fe] text-[#1967d2] font-medium' : 'bg-white text-[#5f6368] hover:bg-[#f1f3f4]')}
+              >
+                Daily
+              </button>
+              <button
+                onClick={() => onSetGrouping('week')}
+                className={cx('px-2.5 py-1 transition border-l border-[#dadce0]', grouping === 'week' ? 'bg-[#e8f0fe] text-[#1967d2] font-medium' : 'bg-white text-[#5f6368] hover:bg-[#f1f3f4]')}
+              >
+                Weekly
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Chart Canvas Container */}
+      <div className="relative px-2 sm:px-6 pt-2 pb-5">
+        <div className="relative w-full" style={{ height: `max(270px, ${height - 45}px)` }}>
+          <canvas ref={canvasRef} />
+        </div>
+        <div ref={tooltipRef} className="gsc-tooltip hidden absolute p-3 text-xs" style={{ left: 0, top: 0 }}>
+          <div ref={tooltipDateRef} className="font-medium text-[#202124] pb-2 mb-2 border-b border-[#e8eaed] text-[13px]" />
+          <div ref={tooltipBodyRef} className="space-y-1.5" />
+        </div>
+      </div>
+
+      {/* Internal snackbar toast (exact GSC) */}
+      {internalToast && (
+        <div className="fixed bottom-5 left-5 bg-[#323232] text-white text-xs sm:text-sm px-4 py-3 rounded shadow-lg z-50 flex items-center gap-2.5 animate-fade-up">
+          <span>{internalToast}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------
+// GSCChart — the exact GSC performance chart, fed with real pages
+// (drop-in replacement; same props as before)
 // ------------------------------------------------------------------
 export function GSCChart({
   pages, today, annotations = [], showAnnotations = true, onAnnotationClick,
@@ -133,269 +687,34 @@ export function GSCChart({
   onAnnotationClick?: (a: Annotation) => void;
   height?: number;
   defaultVisible?: GSMetric[];
-  showMA?: boolean; // میانگین متحرک ۷روزه روی کلیک (§۱.۲ — پیش‌فرض روشن در داشبورد گروه)
+  showMA?: boolean;
 }) {
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(720);
-  const [hover, setHover] = useState<{ x: number; idx: number } | null>(null);
   const [visible, setVisible] = useState<GSMetric[]>(defaultVisible);
+  const [grouping, setGrouping] = useState<'day' | 'week'>('day');
 
-  useLayoutEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
-    ro.observe(el);
-    setWidth(el.clientWidth);
-    return () => ro.disconnect();
-  }, []);
-
-  const series = useMemo(() => dailyMetrics(pages, addDays(today, -89), addDays(today, 1)), [pages, today]);
-  const totals = useMemo(() => {
-    let c = 0, i = 0, wp = 0, iw = 0;
-    for (const s of series) {
-      c += s.c;
-      i += s.i;
-      if (s.pos != null) { wp += s.pos * s.i; iw += s.i; }
-    }
-    return { c, i, ctr: i > 0 ? c / i : 0, pos: iw > 0 ? wp / iw : null };
-  }, [series]);
-
-  const toggle = (m: GSMetric) => {
-    setVisible((v) => (v.includes(m) ? (v.length > 1 ? v.filter((x) => x !== m) : v) : [...GSMETA.map((g) => g.id)].includes(m) ? [...v, m] : v));
-  };
-
-  const n = series.length;
-  const countVisible = visible.includes('clicks') || visible.includes('impressions');
-  const ctrVisible = visible.includes('ctr');
-  const posVisible = visible.includes('position');
-
-  const maxCount = Math.max(1, ...series.map((s) => Math.max(visible.includes('clicks') ? s.c : 0, visible.includes('impressions') ? s.i : 0)));
-  const maxCtr = Math.max(0.001, ...series.map((s) => (ctrVisible ? s.ctr : 0)));
-  const maxPos = Math.max(1, ...series.map((s) => (posVisible ? (s.pos ?? 0) : 0)));
-
-  const countStep = niceStep(maxCount); const countMax = countStep * 4;
-  const ctrStep = niceStep(maxCtr); const ctrMax = ctrStep * 4;
-  const posStep = niceStep(maxPos); const posMax = posStep * 4;
-
-  const leftKind: 'count' | 'ctr' | 'pos' | null = countVisible ? 'count' : ctrVisible ? 'ctr' : posVisible ? 'pos' : null;
-  let rightKind: 'ctr' | 'pos' | null = null;
-  if (leftKind === 'count') rightKind = ctrVisible ? 'ctr' : posVisible ? 'pos' : null;
-  else if (leftKind === 'ctr') rightKind = posVisible ? 'pos' : null;
-
-  const padT = 24, padB = 26;
-  const padL = leftKind ? 44 : 10;
-  const padR = rightKind ? 44 : 10;
-  const iw = Math.max(10, width - padL - padR);
-  const ih = height - padT - padB;
-  const x = (idx: number) => padL + (n <= 1 ? iw / 2 : (idx / (n - 1)) * iw);
-
-  const yCount = (v: number) => padT + ih - (v / countMax) * ih;
-  const yCtr = (v: number) => padT + ih - (v / ctrMax) * ih;
-  const yPos = (v: number) => padT + (Math.min(v, posMax) / posMax) * ih; // inverted: lower position plots higher
-
-  const gridY = (k: number) => padT + (ih * k) / 4;
-  const axisLabel = (kind: 'count' | 'ctr' | 'pos', k: number) => {
-    if (kind === 'count') { const v = countMax * (1 - k / 4); return v >= 1000 ? faCompact(v) : faNum(Math.round(v)); }
-    if (kind === 'ctr') { const v = ctrMax * (1 - k / 4); return faPct(v); }
-    return faNum(Math.round(posMax * (k / 4)));
-  };
-
-  const linePts = (m: GSMetric): { x: number; y: number }[] => {
-    if (m === 'clicks') return series.map((s, i) => ({ x: x(i), y: yCount(s.c) }));
-    if (m === 'impressions') return series.map((s, i) => ({ x: x(i), y: yCount(s.i) }));
-    if (m === 'ctr') return series.map((s, i) => ({ x: x(i), y: yCtr(s.ctr) }));
-    return series.map((s, i) => ({ x: x(i), y: s.pos != null ? yPos(s.pos) : NaN })).filter((p) => !Number.isNaN(p.y));
-  };
-  const yAt = (m: GSMetric, idx: number): number | null => {
-    const s = series[idx];
-    if (!s) return null;
-    if (m === 'clicks') return yCount(s.c);
-    if (m === 'impressions') return yCount(s.i);
-    if (m === 'ctr') return yCtr(s.ctr);
-    return s.pos != null ? yPos(s.pos) : null;
-  };
-
-  const xLabelIdx = [0, 0.2, 0.4, 0.6, 0.8, 1].map((f) => Math.round(f * (n - 1))).filter((v, i, a) => v >= 0 && v < n && a.indexOf(v) === i);
-  const lastIdx = xLabelIdx[xLabelIdx.length - 1];
-  const xLabelPos = (idx: number): { x: number; anchor: 'start' | 'middle' | 'end' } => {
-    if (idx === 0) return { x: padL + 2, anchor: 'start' };
-    if (idx === lastIdx) return { x: width - padR - 2, anchor: 'end' };
-    return { x: x(idx), anchor: 'middle' };
-  };
-
-  const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const idx = Math.round(((px - padL) / (iw || 1)) * (n - 1));
-    if (idx < 0 || idx >= n) { setHover(null); return; }
-    setHover({ x: x(idx), idx });
-  };
-
-  const domain = series.map((s) => s.d);
-  const hoverDate = hover ? domain[hover.idx] : null;
-  const nearestAnns = hover && hoverDate ? annotations.filter((a) => a.date === hoverDate) : [];
-  const totalLabel = (m: GSMetric): string => {
-    if (m === 'clicks') return faCompact(totals.c);
-    if (m === 'impressions') return faCompact(totals.i);
-    if (m === 'ctr') return faPct(totals.ctr);
-    return totals.pos != null ? faNum(totals.pos, 1) : '—';
-  };
-
-  if (n === 0) {
-    return <div className="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-400" dir="rtl">داده‌ای برای نمایش نمودار موجود نیست.</div>;
-  }
+  const daily = useMemo(() => buildDailySeries(pages, addDays(today, -89), addDays(today, 1)), [pages, today]);
+  const series = useMemo(() => (grouping === 'week' ? weeklyGroupSeries(daily) : daily), [daily, grouping]);
 
   return (
-    <div className="w-full" ref={wrapRef}>
-      {/* metric toggle cards — GSC header */}
-      <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4" dir="rtl">
-        {GSMETA.map((m) => {
-          const on = visible.includes(m.id);
-          return (
-            <button
-              key={m.id}
-              onClick={() => toggle(m.id)}
-              className={cx(
-                'flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-start transition-colors',
-                on ? '' : 'border-transparent bg-transparent',
-              )}
-              style={on ? { background: `${m.color}0d`, borderColor: `${m.color}3d` } : undefined}
-            >
-              <span className="flex min-w-0 items-center gap-1.5">
-                <span className="inline-block h-2 w-2 shrink-0 rounded-[2px]" style={{ background: on ? m.color : '#BDC1C6' }} />
-                <span className={cx('truncate text-[11px] font-bold', on ? '' : 'text-[#5F6368]')} style={on ? { color: m.color } : undefined}>{m.label}</span>
-              </span>
-              <span className={cx('shrink-0 text-sm font-extrabold tabular-nums', on ? '' : 'text-[#9AA0A6]')} style={on ? { color: m.color } : undefined}>
-                {totalLabel(m.id)}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* chart — GSC style */}
-      <div className="relative w-full" dir="ltr">
-        <svg
-          width="100%" height={height} viewBox={`0 0 ${width} ${height}`}
-          onMouseMove={onMove} onMouseLeave={() => setHover(null)}
-          style={{ fontFamily: 'inherit', display: 'block' }}
-        >
-          {/* horizontal gridlines + axis labels */}
-          {[0, 1, 2, 3, 4].map((k) => (
-            <g key={k}>
-              <line x1={padL} x2={width - padR} y1={gridY(k)} y2={gridY(k)} stroke="#E8EAED" strokeWidth={1} />
-              {leftKind && (
-                <text x={padL - 6} y={gridY(k) + 3.5} textAnchor="end" fontSize={10} fill="#70757A">{axisLabel(leftKind, k)}</text>
-              )}
-              {rightKind && (
-                <text x={width - padR + 6} y={gridY(k) + 3.5} textAnchor="start" fontSize={10} fill="#70757A">{axisLabel(rightKind, k)}</text>
-              )}
-            </g>
-          ))}
-
-          {/* x labels */}
-          {xLabelIdx.map((idx) => {
-            const pos = xLabelPos(idx);
-            return (
-              <text key={idx} x={pos.x} y={height - 8} textAnchor={pos.anchor} fontSize={10} fill="#70757A" style={{ direction: 'ltr' }}>
-                {domain[idx] ? faDateShortFmt(domain[idx]) : ''}
-              </text>
-            );
-          })}
-
-          {/* metric lines */}
-          {GSMETA.filter((m) => visible.includes(m.id)).map((m) => (
-            <path
-              key={m.id}
-              d={smoothPath(linePts(m.id), padT, padT + ih)}
-              fill="none"
-              stroke={m.color}
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          ))}
-
-          {/* میانگین متحرک ۷روزه کلیک (§۱.۲) — خط‌چین، فقط وقتی کلیک روشن است */}
-          {showMA && visible.includes('clicks') && (() => {
-            const pts: { x: number; y: number }[] = [];
-            for (let i = 0; i < n; i++) {
-              let sum = 0, cnt = 0;
-              for (let k = Math.max(0, i - 6); k <= i; k++) { sum += series[k].c; cnt++; }
-              pts.push({ x: x(i), y: yCount(sum / cnt) });
-            }
-            return (
-              <path
-                d={smoothPath(pts, padT, padT + ih)}
-                fill="none"
-                stroke="#5F6368"
-                strokeWidth={1.5}
-                strokeDasharray="5 4"
-                strokeLinecap="round"
-                opacity={0.9}
-              />
-            );
-          })()}
-
-          {/* annotations */}
-          {annMarks(annotations, domain, x, padT, height, padB, showAnnotations, onAnnotationClick)}
-
-          {/* hover guide + dots */}
-          {hover && (
-            <g pointerEvents="none">
-              <line x1={hover.x} x2={hover.x} y1={padT - 6} y2={height - padB} stroke="#BDC1C6" strokeWidth={1.5} />
-              {GSMETA.filter((m) => visible.includes(m.id)).map((m) => {
-                const y = yAt(m.id, hover.idx);
-                if (y == null) return null;
-                return <circle key={m.id} cx={hover.x} cy={y} r={3.5} fill="#fff" stroke={m.color} strokeWidth={2} />;
-              })}
-            </g>
-          )}
-        </svg>
-
-        {/* GSC-style tooltip */}
-        {hover && hoverDate && (
-          <div
-            className="pointer-events-none absolute top-1.5 z-10 min-w-[168px] rounded-lg border border-[#E8EAED] bg-white px-3 py-2 text-[11px] shadow-lg"
-            style={{ left: hover.x + 12 > width - 190 ? hover.x - 195 : hover.x + 12 }}
-            dir="rtl"
-          >
-            <p className="mb-1.5 text-[12px] font-bold text-[#202124]">{faDate(hoverDate)}</p>
-            {GSMETA.filter((m) => visible.includes(m.id)).map((m) => {
-              const s = series[hover.idx];
-              const v = m.id === 'clicks' ? faNum(Math.round(s.c))
-                : m.id === 'impressions' ? faNum(Math.round(s.i))
-                  : m.id === 'ctr' ? faPct(s.ctr)
-                    : s.pos != null ? faNum(s.pos, 1) : '—';
-              return (
-                <div key={m.id} className="flex items-center justify-between gap-4 py-0.5 text-[#5F6368]">
-                  <span className="flex items-center gap-1.5">
-                    <span className="inline-block h-2 w-2 rounded-full" style={{ background: m.color }} />
-                    {m.label}
-                  </span>
-                  <span className="font-bold tabular-nums text-[#202124]">{v}</span>
-                </div>
-              );
-            })}
-            {nearestAnns.length > 0 && (
-              <div className="mt-1.5 border-t border-[#E8EAED] pt-1.5">
-                {nearestAnns.map((a) => (
-                  <p key={a.id} className="flex items-center gap-1.5 text-[10px] font-semibold" style={{ color: CATEGORY_COLOR[a.category] }}>
-                    <span className="inline-block h-2 w-2 rotate-45 border border-current bg-white" />
-                    {CATEGORY_LABEL[a.category]}: {a.note.slice(0, 46)}{a.note.length > 46 ? '…' : ''}
-                  </p>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+    <div className="gsc-card overflow-hidden">
+      <GscChartCard
+        series={series}
+        visible={visible}
+        onToggleMetric={(m) => setVisible((v) => (v.includes(m) ? v.filter((x) => x !== m) : [...v, m]))}
+        grouping={grouping}
+        onSetGrouping={setGrouping}
+        annotations={annotations}
+        showAnnotations={showAnnotations}
+        onAnnotationClick={onAnnotationClick}
+        height={height}
+        showMA={showMA}
+      />
     </div>
   );
 }
 
 // ------------------------------------------------------------------
-// TrendChart — same GSC visual style, generic lines (e.g. group compare)
+// TrendChart — same exact GSC chart style, generic lines (group compare)
 // ------------------------------------------------------------------
 export type ChartLine = { name: string; color: string; points: { d: string; v: number }[]; dashed?: boolean };
 
@@ -410,143 +729,169 @@ type Props = {
 };
 
 export function TrendChart({ lines, annotations = [], showAnnotations = true, height = 230, valueFmt = faCompact, onAnnotationClick, zeroBased = true }: Props) {
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(640);
-  const [hover, setHover] = useState<{ x: number; idx: number } | null>(null);
-
-  useLayoutEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
-    ro.observe(el);
-    setWidth(el.clientWidth);
-    return () => ro.disconnect();
-  }, []);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const chartRef = useRef<ChartInstance | null>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const tooltipDateRef = useRef<HTMLDivElement>(null);
+  const tooltipBodyRef = useRef<HTMLDivElement>(null);
 
   const domain = lines[0]?.points.map((p) => p.d) ?? [];
-  const n = domain.length;
-  const padL = 46, padR = 12, padT = 24, padB = 26;
-  const iw = Math.max(10, width - padL - padR);
-  const ih = height - padT - padB;
+  const labels = useMemo(
+    () => domain.map((d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })),
+    [domain],
+  );
 
-  const allVals = lines.flatMap((l) => l.points.map((p) => p.v));
-  const maxV = Math.max(1, ...allVals);
-  const minV = zeroBased ? 0 : Math.min(...allVals, 0);
-  const y = (v: number) => padT + ih - ((v - minV) / (maxV - minV || 1)) * ih;
-  const x = (idx: number) => padL + (n <= 1 ? iw / 2 : (idx / (n - 1)) * iw);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    if (!lines.length || !domain.length) return;
 
-  const gridCount = 4;
-  const gridVals = Array.from({ length: gridCount + 1 }, (_, k) => minV + ((maxV - minV) / gridCount) * k);
-  const xLabelIdx = [0, Math.floor(n * 0.25), Math.floor(n * 0.5), Math.floor(n * 0.75), n - 1].filter((v, i, a) => v >= 0 && v < n && a.indexOf(v) === i);
-  const lastIdx = xLabelIdx[xLabelIdx.length - 1];
-  const xLabelPos = (idx: number): { x: number; anchor: string } => {
-    if (idx === 0) return { x: padL + 2, anchor: 'start' };
-    if (idx === lastIdx) return { x: width - padR - 2, anchor: 'end' };
-    return { x: x(idx), anchor: 'middle' };
-  };
+    const externalTooltip = (context: { chart: ChartInstance; tooltip: { opacity: number; dataPoints: { dataIndex: number }[]; caretX: number; caretY: number } }) => {
+      const { chart, tooltip } = context;
+      const tooltipEl = tooltipRef.current;
+      if (!tooltipEl) return;
+      if (tooltip.opacity === 0) {
+        tooltipEl.classList.add('hidden');
+        return;
+      }
+      const idx = tooltip.dataPoints[0]?.dataIndex;
+      if (idx == null) return;
+      const d = domain[idx];
+      if (!d) return;
+      if (tooltipDateRef.current) {
+        tooltipDateRef.current.textContent = new Date(d + 'T00:00:00Z').toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+      }
+      let rowsHtml = '';
+      for (const l of lines) {
+        const p = l.points[idx];
+        if (!p) continue;
+        rowsHtml += `
+          <div class="flex items-center justify-between gap-6">
+            <div class="flex items-center gap-2 text-[#5f6368]">
+              <span class="w-2.5 h-2.5 rounded-full inline-block" style="background-color: ${l.color}"></span>
+              <span>${l.name}</span>
+            </div>
+            <div class="font-medium text-[#202124]">${valueFmt(p.v)}</div>
+          </div>
+        `;
+      }
+      if (tooltipBodyRef.current) tooltipBodyRef.current.innerHTML = rowsHtml;
+      tooltipEl.classList.remove('hidden');
 
-  const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const idx = Math.round(((px - padL) / (iw || 1)) * (n - 1));
-    if (idx < 0 || idx >= n) { setHover(null); return; }
-    setHover({ x: x(idx), idx });
-  };
+      const chartWidth = chart.width;
+      const tooltipWidth = tooltipEl.offsetWidth || 230;
+      let leftPos = tooltip.caretX + 16;
+      if (leftPos + tooltipWidth > chartWidth) leftPos = tooltip.caretX - tooltipWidth - 16;
+      if (leftPos < 10) leftPos = 10;
+      tooltipEl.style.left = leftPos + 'px';
+      tooltipEl.style.top = Math.max(12, Math.min(tooltip.caretY - 20, chart.height - tooltipEl.offsetHeight - 10)) + 'px';
+    };
 
-  const hoverDate = hover ? domain[hover.idx] : null;
-  const nearestAnns = hover && hoverDate ? annotations.filter((a) => a.date === hoverDate) : [];
+    const plugins: Plugin<'line'>[] = [verticalHoverLinePlugin];
+    if (showAnnotations && annotations.length) plugins.push(annPlugin(annotations, domain, onAnnotationClick));
+
+    const config: ChartConfiguration<'line'> = {
+      type: 'line',
+      data: {
+        labels,
+        datasets: lines.map((l) => ({
+          label: l.name,
+          data: l.points.map((p) => p.v),
+          borderColor: l.color,
+          backgroundColor: l.color,
+          borderWidth: 2.2,
+          borderDash: l.dashed ? [5, 4] : undefined,
+          tension: 0,
+          pointRadius: 0,
+          pointHoverRadius: 5,
+          pointHoverBackgroundColor: l.color,
+          pointHoverBorderColor: '#ffffff',
+          pointHoverBorderWidth: 2,
+          fill: false,
+        })),
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        interaction: { mode: 'index', intersect: false },
+        onClick: (_e, els) => {
+          if (!onAnnotationClick || !els.length) return;
+          const date = domain[els[0].index];
+          const target = annotations.find((a) => a.date === date);
+          if (target) onAnnotationClick(target);
+        },
+        plugins: {
+          legend: { display: false },
+          tooltip: { enabled: false, external: externalTooltip as never },
+        },
+        scales: {
+          x: {
+            grid: { display: false, color: '#dadce0' },
+            border: { color: '#dadce0' },
+            ticks: {
+              color: '#5f6368',
+              font: { family: 'Roboto, sans-serif', size: 11 },
+              maxRotation: 0,
+              autoSkip: true,
+              maxTicksLimit: window.innerWidth < 640 ? 5 : 9,
+              padding: 8,
+            },
+          },
+          y: {
+            beginAtZero: zeroBased,
+            border: { display: false },
+            grid: { color: '#e8eaed', drawTicks: false },
+            ticks: {
+              color: '#5f6368',
+              font: { family: 'Roboto, sans-serif', size: 11 },
+              maxTicksLimit: 5,
+              padding: 8,
+              callback: (val) => valueFmt(Number(val)),
+            },
+          },
+        },
+      },
+      plugins,
+    };
+
+    chartRef.current = new Chart(ctx, config);
+    const onResize = () => {
+      const inst = chartRef.current;
+      if (inst) {
+        const xScale = inst.options.scales?.x as { ticks?: { maxTicksLimit?: number } } | undefined;
+        if (xScale?.ticks) xScale.ticks.maxTicksLimit = window.innerWidth < 640 ? 5 : 9;
+        inst.update('none');
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      if (tooltipRef.current) tooltipRef.current.classList.add('hidden');
+      chartRef.current?.destroy();
+      chartRef.current = null;
+    };
+  }, [lines, labels, domain, annotations, showAnnotations, onAnnotationClick, valueFmt, zeroBased]);
+
+  if (!lines.length || !domain.length) {
+    return <div className="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-400" dir="rtl">داده‌ای برای نمایش نمودار موجود نیست.</div>;
+  }
 
   return (
-    <div className="relative w-full" dir="ltr" ref={wrapRef}>
-      <svg
-        width="100%" height={height} viewBox={`0 0 ${width} ${height}`}
-        onMouseMove={onMove} onMouseLeave={() => setHover(null)}
-        style={{ fontFamily: 'inherit', display: 'block' }}
-      >
-        {/* grid — GSC style: solid light gray */}
-        {gridVals.map((v, i) => (
-          <g key={i}>
-            <line x1={padL} x2={width - padR} y1={y(v)} y2={y(v)} stroke="#E8EAED" strokeWidth={1} />
-            <text x={padL - 6} y={y(v) + 3.5} textAnchor="end" fontSize={10} fill="#70757A" style={{ direction: 'rtl' }}>
-              {valueFmt(v)}
-            </text>
-          </g>
-        ))}
-
-        {/* x labels */}
-        {xLabelIdx.map((idx) => {
-          const pos = xLabelPos(idx);
-          return (
-            <text key={idx} x={pos.x} y={height - 8} textAnchor={pos.anchor as 'start' | 'middle' | 'end'} fontSize={10} fill="#70757A" style={{ direction: 'rtl' }}>
-              {domain[idx] ? faDateShortFmt(domain[idx]) : ''}
-            </text>
-          );
-        })}
-
-        {/* lines — smooth, GSC style, no area fill */}
-        {lines.map((l) => {
-          const pts = l.points.map((p, i) => ({ x: x(i), y: y(p.v) }));
-          return (
-            <path
-              key={l.name}
-              d={smoothPath(pts, padT, padT + ih)}
-              fill="none"
-              stroke={l.color}
-              strokeWidth={2}
-              strokeDasharray={l.dashed ? '6 4' : undefined}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          );
-        })}
-
-        {/* annotations */}
-        {annMarks(annotations, domain, x, padT, height, padB, showAnnotations, onAnnotationClick)}
-
-        {/* hover guide + dots */}
-        {hover && (
-          <g pointerEvents="none">
-            <line x1={hover.x} x2={hover.x} y1={padT - 6} y2={height - padB} stroke="#BDC1C6" strokeWidth={1.5} />
-            {lines.map((l) => l.points[hover.idx] && (
-              <circle key={l.name} cx={hover.x} cy={y(l.points[hover.idx].v)} r={3.5} fill="#fff" stroke={l.color} strokeWidth={2} />
-            ))}
-          </g>
-        )}
-      </svg>
-
-      {/* tooltip — GSC style */}
-      {hover && hoverDate && (
-        <div
-          className="pointer-events-none absolute top-1.5 z-10 min-w-[150px] rounded-lg border border-[#E8EAED] bg-white px-3 py-2 text-[11px] shadow-lg"
-          style={{ left: hover.x + 12 > width - 170 ? hover.x - 175 : hover.x + 12 }}
-          dir="rtl"
-        >
-          <p className="mb-1.5 text-[12px] font-bold text-[#202124]">{faDate(hoverDate)}</p>
-          {lines.map((l) => (
-            <div key={l.name} className="flex items-center justify-between gap-3 py-0.5 text-[#5F6368]">
-              <span className="flex items-center gap-1.5">
-                <span className="inline-block h-2 w-2 rounded-full" style={{ background: l.color }} />
-                {l.name}
-              </span>
-              <span className="font-bold tabular-nums text-[#202124]">{valueFmt(l.points[hover.idx]?.v ?? 0)}</span>
-            </div>
-          ))}
-          {nearestAnns.length > 0 && (
-            <div className="mt-1.5 border-t border-[#E8EAED] pt-1.5">
-              {nearestAnns.map((a) => (
-                <p key={a.id} className="flex items-center gap-1.5 text-[10px] font-semibold" style={{ color: CATEGORY_COLOR[a.category] }}>
-                  <span className="inline-block h-2 w-2 rotate-45 border border-current bg-white" />
-                  {CATEGORY_LABEL[a.category]}: {a.note.slice(0, 46)}{a.note.length > 46 ? '…' : ''}
-                </p>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+    <div className="relative w-full" dir="ltr">
+      <div className="relative w-full" style={{ height }}>
+        <canvas ref={canvasRef} />
+      </div>
+      <div ref={tooltipRef} className="gsc-tooltip hidden absolute p-3 text-xs" style={{ left: 0, top: 0 }}>
+        <div ref={tooltipDateRef} className="font-medium text-[#202124] pb-2 mb-2 border-b border-[#e8eaed] text-[13px]" />
+        <div ref={tooltipBodyRef} className="space-y-1.5" />
+      </div>
 
       {/* legend */}
       {lines.length > 1 && (
-        <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 px-2 text-[11px] text-[#5F6368]" dir="rtl">
+        <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 px-2 text-[11px] text-[#5f6368]" dir="rtl">
           {lines.map((l) => (
             <span key={l.name} className="flex items-center gap-1.5">
               <span className="inline-block h-2 w-2 rounded-full" style={{ background: l.color }} />
